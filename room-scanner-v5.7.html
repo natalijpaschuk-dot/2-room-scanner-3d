@@ -1,0 +1,1526 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<title>3D Сканер комнаты v5.7</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #eee; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
+button { font-family: inherit; }
+#camScreen { position: fixed; inset: 0; }
+#video { width: 100%; height: 100%; object-fit: cover; background: #111; }
+#crosshair { position: absolute; top: 50%; left: 50%; width: 72px; height: 72px; margin: -36px 0 0 -36px; border: 3px solid rgba(255,255,255,.6); border-radius: 50%; pointer-events: none; transition: border-color .2s; }
+#crosshair::after { content: ''; position: absolute; top: 50%; left: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; background: rgba(255,255,255,.8); border-radius: 50%; }
+#crosshair.aligned { border-color: #4f8; }
+#crosshair.locked { border-color: #4f8; box-shadow: 0 0 24px #4f8; }
+#hint { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); max-width: 92%; background: rgba(0,0,0,.55); padding: 8px 12px; border-radius: 10px; font-size: 12px; line-height: 1.4; text-align: center; }
+#hud { position: absolute; top: 84px; left: 10px; background: rgba(0,0,0,.55); padding: 8px 10px; border-radius: 10px; font-size: 13px; line-height: 1.5; min-width: 140px; }
+#warnMsg { color: #ffb020; font-size: 12px; min-height: 15px; }
+#guide { position: absolute; top: 50%; left: 50%; transform: translate(-50%, 60px); background: rgba(0,0,0,.6); padding: 6px 14px; border-radius: 20px; font-size: 15px; font-weight: 600; min-height: 20px; pointer-events: none; }
+#guide.ok { color: #4f8; }
+#strip { position: absolute; bottom: 108px; left: 0; right: 0; display: flex; gap: 6px; overflow-x: auto; padding: 6px 10px; }
+#strip:empty { display: none; }
+.thumb { position: relative; flex: 0 0 auto; width: 52px; height: 52px; border-radius: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,.3); }
+.thumb img { width: 100%; height: 100%; object-fit: cover; }
+.thumb span { position: absolute; right: 1px; top: 1px; background: rgba(0,0,0,.6); font-size: 10px; padding: 0 3px; border-radius: 4px; }
+#controls { position: absolute; bottom: 18px; left: 0; right: 0; display: flex; justify-content: center; align-items: center; gap: 12px; }
+.mini { width: 50px; height: 50px; border-radius: 50%; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.5); color: #fff; font-size: 19px; touch-action: manipulation; }
+.mini.on { background: #2b6cb0; border-color: #63b3ed; }
+#btnCapture { width: 78px; height: 78px; border-radius: 50%; border: 4px solid #fff; background: rgba(255,255,255,.25); color: #fff; font-size: 30px; touch-action: manipulation; }
+#btnCapture:active { background: rgba(255,255,255,.5); }
+#flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; transition: opacity .25s; }
+#flash.on { opacity: .85; transition: none; }
+#view3d { position: fixed; inset: 0; background: #000; }
+#gl { width: 100%; height: 100%; display: block; touch-action: none; }
+#hud3d { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#hud3d button { padding: 10px 14px; border-radius: 10px; border: 1px solid rgba(255,255,255,.4); background: rgba(0,0,0,.55); color: #fff; font-size: 14px; touch-action: manipulation; }
+#hud3d button.active { background: #2b6cb0; border-color: #63b3ed; }
+#hint3d { margin-left: auto; background: rgba(0,0,0,.55); padding: 8px 10px; border-radius: 10px; font-size: 12px; }
+#dimPanel { position: absolute; top: 62px; left: 10px; background: rgba(0,0,0,.6); padding: 8px 10px; border-radius: 10px; font-size: 13px; display: flex; gap: 8px; align-items: center; }
+#dimPanel label { display: flex; flex-direction: column; font-size: 11px; color: #bbb; }
+#dimPanel input { width: 54px; background: #222; color: #fff; border: 1px solid #555; border-radius: 6px; padding: 4px 6px; font-size: 14px; }
+#joy { position: absolute; width: 110px; height: 110px; border-radius: 50%; border: 2px solid rgba(255,255,255,.4); background: rgba(0,0,0,.3); display: none; pointer-events: none; }
+#joyStick { position: absolute; width: 48px; height: 48px; border-radius: 50%; background: rgba(99,179,237,.7); display: none; pointer-events: none; }
+#errBox { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); background: #1b1b1b; border: 1px solid #a33; border-radius: 12px; padding: 16px; max-width: 88%; font-size: 14px; line-height: 1.5; z-index: 10; }
+#errBox button { margin-top: 10px; padding: 8px 14px; border-radius: 8px; border: 1px solid #888; background: #333; color: #fff; }
+</style>
+</head>
+<body>
+
+
+<div id="camScreen">
+  <video id="video" autoplay playsinline muted disablepictureinpicture></video>
+  <div id="crosshair"></div>
+  <div id="guide"></div>
+  <div id="hint">Встань в центр комнаты 📍<br>Включи 🤖 Авто и просто медленно поворачивайся — кадры снимутся сами. Или жми 📸 вручную.</div>
+  <div id="hud">
+    <div id="progress">Покрыто: 0/18</div>
+    <div id="shotInfo">Кадров: 0</div>
+    <div id="warnMsg"></div>
+  </div>
+  <div id="strip"></div>
+  <div id="controls">
+    <button id="btnExport" class="mini" title="Сохранить">💾</button>
+    <button id="btnAuto" class="mini" title="Авто-съёмка">🤖</button>
+    <button id="btnCapture" title="Снять кадр">📸</button>
+    <button id="btnBuild" class="mini" title="Построить 3D">🧊</button>
+    <button id="btnImport" class="mini" title="Открыть">📂</button>
+    <input type="file" id="fileInput" accept="application/json,.json" hidden>
+  </div>
+  <div id="flash"></div>
+</div>
+
+
+<div id="view3d" hidden>
+  <canvas id="gl"></canvas>
+  <div id="hud3d">
+    <button id="btnBack">←</button>
+    <button id="btnCloud">☁ Облако</button>
+    <button id="btnRoom">🏠 Комната</button>
+    <button id="btnClean">🧊 Стены+мебель</button>
+    <button id="btnSphere">🌐 Сфера</button>
+    <button id="btnGyro">🌀 Гир: выкл</button>
+    <div id="hint3d">Палец — осмотреться</div>
+  </div>
+  <div id="dimPanel" hidden>
+    <label>Ширина м<input id="dimW" type="number" step="0.1" min="1" max="20" value="4"></label>
+    <label>Длина м<input id="dimL" type="number" step="0.1" min="1" max="20" value="5"></label>
+    <label>Высота м<input id="dimH" type="number" step="0.1" min="1" max="10" value="2.7"></label>
+  </div>
+  <div id="joy"></div>
+  <div id="joyStick"></div>
+</div>
+
+
+<div id="errBox" hidden>
+  <div id="errText"></div>
+  <button id="btnRetry">Повторить</button>
+</div>
+
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+
+
+/* ---------- утилиты ---------- */
+const $ = id => document.getElementById(id);
+const D2R = Math.PI / 180;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function median(a) { if (!a.length) return 0; a.sort((x, y) => x - y); return a[a.length >> 1]; }
+
+
+const video = $("video"), strip = $("strip"), warnMsg = $("warnMsg"), shotInfo = $("shotInfo"),
+      progress = $("progress"), guide = $("guide"), crosshair = $("crosshair");
+
+
+/* ---------- состояние ---------- */
+let shots = [], curQ = new THREE.Quaternion(), smoothQ = new THREE.Quaternion(),
+    prevQ = null, angVel = 0, haveOrient = false, absEvt = null, relEvt = null,
+    absT = 0, relT = 0, screenAngle = screen.orientation && screen.orientation.angle || window.orientation || 0,
+    mode3d = false, mode3dKind = "cloud", gyro3d = false, raf = null,
+    renderer = null, scene = null, camera3 = null, group = null,
+    yaw = 0, pitch = 0, roomDims = { w: 4, l: 5, h: 2.7 },
+    touchStart = null, autoMode = false, holdTimer = 0, noOrientWarned = false,
+    lastT = performance.now();
+const flyPos = new THREE.Vector3();
+const joy = { active: false, id: null, cx: 0, cy: 0, dx: 0, dy: 0 };
+
+
+/* цели съёмки: горизонт + 4 верх + 4 низ + зенит/надир */
+const TARGETS = [];
+for (let k = 0; k < 12; k++) TARGETS.push({ yaw: 30 * k, pitch: 0 });
+for (let k = 0; k < 8; k++) TARGETS.push({ yaw: 45 * k, pitch: 40 });
+for (let k = 0; k < 8; k++) TARGETS.push({ yaw: 45 * k + 22.5, pitch: -40 });
+for (let k = 0; k < 4; k++) TARGETS.push({ yaw: 90 * k, pitch: 65 });
+for (let k = 0; k < 4; k++) TARGETS.push({ yaw: 90 * k + 45, pitch: -65 });
+TARGETS.push({ yaw: 0, pitch: 90 }, { yaw: 0, pitch: -90 });
+
+
+/* ---------- ориентация ---------- */
+function orientQuat(alpha, beta, gamma, orient) {
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(beta * D2R, alpha * D2R, -gamma * D2R, "YXZ"));
+  q.multiply(new THREE.Quaternion(-Math.SQRT1_2, 0, 0, Math.SQRT1_2));
+  q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -orient * D2R));
+  return q;
+}
+const forwardOf = q => new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+function dirFromAngles(yawDeg, pitchDeg) {
+  const y = yawDeg * D2R, p = pitchDeg * D2R;
+  return new THREE.Vector3(-Math.sin(y) * Math.cos(p), Math.sin(p), -Math.cos(y) * Math.cos(p));
+}
+const wrapDelta = d => (d + 540) % 360 - 180;
+function anglesOf(f) {
+  let yw = Math.atan2(-f.x, -f.z) / D2R;
+  if (yw < 0) yw += 360;
+  return { yaw: yw, pitch: Math.asin(clamp(f.y, -1, 1)) / D2R };
+}
+
+
+/* ---------- HUD и авто-съёмка ---------- */
+const coveredCount = () => TARGETS.filter(t =>
+  shots.some(s => forwardOf(s.q).angleTo(dirFromAngles(t.yaw, t.pitch)) / D2R < 20)).length;
+
+
+function updateHUD() {
+  progress.textContent = "Покрыто: " + coveredCount() + "/" + TARGETS.length;
+  shotInfo.textContent = "Кадров: " + shots.length;
+  if (!haveOrient) {
+    guide.textContent = "Гироскоп недоступен"; guide.className = ""; crosshair.className = "";
+    return;
+  }
+  const fwd = forwardOf(curQ), a = anglesOf(fwd);
+  let best = null, bd = 1e9;
+  TARGETS.forEach(t => {
+    const d = fwd.angleTo(dirFromAngles(t.yaw, t.pitch)) / D2R;
+    if (d < bd) { bd = d; best = t; }
+  });
+  if (bd < 4 && angVel < 3) {
+    crosshair.className = autoMode ? "locked" : "aligned";
+    guide.textContent = autoMode ? "ДЕРЖИ…" : "✓ по цели";
+    guide.className = "ok";
+  } else {
+    crosshair.className = "";
+    if (autoMode && best) {
+      const dy = wrapDelta(best.yaw - a.yaw), dp = best.pitch - a.pitch;
+      guide.textContent = (Math.abs(dp) > Math.abs(dy) ? (dp > 0 ? "↑" : "↓") : (dy > 0 ? "←" : "→")) + " " + Math.round(bd) + "°";
+      guide.className = "";
+    } else guide.textContent = "";
+  }
+}
+
+
+function autoTick() {
+  const fwd = forwardOf(curQ);
+  let best = null, bd = 1e9;
+  TARGETS.forEach(t => {
+    if (shots.some(s => forwardOf(s.q).angleTo(dirFromAngles(t.yaw, t.pitch)) / D2R < 20)) return;
+    const d = fwd.angleTo(dirFromAngles(t.yaw, t.pitch)) / D2R;
+    if (d < bd) { bd = d; best = t; }
+  });
+  if (!best) { guide.textContent = "Все точки сняты — жми 🧊"; guide.className = "ok"; return; }
+  if (bd < 4 && angVel < 3) { holdTimer += .1; if (holdTimer >= .6) { holdTimer = 0; capture(); } }
+  else holdTimer = 0;
+}
+
+
+/* ---------- камера и кадры ---------- */
+function showErr(text) {
+  $("errText").textContent = text;
+  if (!window.isSecureContext && !text.includes("HTTPS"))
+    $("errText").textContent += " Страница без HTTPS — если камера не заработает, открой код через онлайн-редактор или GitHub Pages.";
+  $("errBox").hidden = false;
+}
+
+
+async function startCamera() {
+  $("errBox").hidden = true;
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+    showErr("Браузер не даёт доступ к камере (нет getUserMedia).");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+    });
+    video.srcObject = stream;
+    if (navigator.wakeLock) navigator.wakeLock.request("screen").catch(() => {});
+  } catch (err) {
+    let msg = "Камера не запустилась: " + err.name;
+    if (err.name === "NotAllowedError") msg = "Доступ к камере запрещён. Разреши камеру для этого сайта (значок замка в адресной строке) и повтори.";
+    else if (err.name === "NotFoundError") msg = "Камера не найдена на устройстве.";
+    showErr(msg);
+  }
+}
+
+
+function flash() {
+  const f = $("flash");
+  f.classList.add("on");
+  setTimeout(() => f.classList.remove("on"), 60);
+  if (navigator.vibrate) navigator.vibrate(60);
+}
+
+
+function feather(src) {
+  const c = document.createElement("canvas");
+  c.width = src.width; c.height = src.height;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(src, 0, 0);
+  ctx.globalCompositeOperation = "destination-in";
+  const f = .1, W = c.width, H = c.height;
+  const edge = (gx0, gy0, gx1, gy1, rx, ry, rw, rh) => {
+    const g = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, "rgba(0,0,0,1)");
+    ctx.fillStyle = g;
+    ctx.fillRect(rx, ry, rw, rh);
+  };
+  edge(0, 0, W * f, 0, 0, 0, W * f, H);
+  edge(W, 0, W - W * f, 0, W - W * f, 0, W * f, H);
+  edge(0, 0, 0, H * f, 0, 0, W, H * f);
+  edge(0, H, 0, H - H * f, 0, H - H * f, W, H * f);
+  return c;
+}
+
+
+function capture() {
+  if (!video.videoWidth) { warnMsg.textContent = "Камера ещё не готова…"; return; }
+  if (!haveOrient) {
+    if (!noOrientWarned) {
+      warnMsg.textContent = "⚠ Гироскоп не работает — кадры не встанут на места. Открой страницу в Chrome.";
+      noOrientWarned = true;
+      setTimeout(() => warnMsg.textContent = "", 5e3);
+    }
+    return;
+  }
+  if (typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission)
+    DeviceOrientationEvent.requestPermission().catch(() => {});
+  const scale = Math.min(1, 1024 / video.videoWidth);
+  const c = document.createElement("canvas");
+  c.width = Math.round(video.videoWidth * scale);
+  c.height = Math.round(video.videoHeight * scale);
+  c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+  shots.push({ canvas: c, q: curQ.clone(), feathered: feather(c) });
+  flash();
+  renderStrip();
+}
+
+
+function renderStrip() {
+  strip.innerHTML = "";
+  shots.forEach((s, i) => {
+    const d = document.createElement("div");
+    d.className = "thumb";
+    const img = document.createElement("img");
+    img.src = s.canvas.toDataURL("image/jpeg", .7);
+    const n = document.createElement("span");
+    n.textContent = i + 1;
+    d.appendChild(img); d.appendChild(n);
+    d.addEventListener("click", () => { shots.splice(i, 1); renderStrip(); });
+    strip.appendChild(d);
+  });
+  updateHUD();
+}
+
+
+/* ---------- геометрия комнаты ---------- */
+function disposeGroup(g) {
+  g.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); }
+  });
+}
+const makeTexture = canvas => {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.minFilter = THREE.LinearFilter;
+  return tex;
+};
+function updateModeButtons() {
+  $("btnCloud").classList.toggle("active", mode3dKind === "cloud");
+  $("btnRoom").classList.toggle("active", mode3dKind === "room");
+  $("btnClean").classList.toggle("active", mode3dKind === "clean");
+  $("btnSphere").classList.toggle("active", mode3dKind === "sphere");
+}
+
+
+const FACE_NORMALS = [
+  new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1),
+  new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
+  new THREE.Vector3(0, -1, 0), new THREE.Vector3(0, 1, 0)
+];
+function rotY(v, a) {
+  const c = Math.cos(a), s = Math.sin(a);
+  return new THREE.Vector3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+let roomRot = 0;
+const rotNormal = i => rotY(FACE_NORMALS[i], roomRot);
+const boxMin = () => new THREE.Vector3(-roomDims.w / 2, -1.4, -roomDims.l / 2);
+const boxMax = () => new THREE.Vector3(roomDims.w / 2, roomDims.h - 1.4, roomDims.l / 2);
+
+
+/* пересечение луча с AABB: возвращает точку ВЫХОДА (камера внутри комнаты) */
+function rayBoxFace(d, min, max) {
+  let tmin = -1 / 0, tmax = 1 / 0, axis = -1, sign = 0;
+  const o = [0, 0, 0], dv = [d.x, d.y, d.z], mn = [min.x, min.y, min.z], mx = [max.x, max.y, max.z];
+  for (let a = 0; a < 3; a++) {
+    if (Math.abs(dv[a]) < 1e-9) { if (o[a] < mn[a] || o[a] > mx[a]) return null; continue; }
+    let t1 = (mn[a] - o[a]) / dv[a], t2 = (mx[a] - o[a]) / dv[a];
+    if (t1 > t2) { const t = t1; t1 = t2; t2 = t; }
+    if (t1 > tmin) tmin = t1;
+    if (t2 < tmax) { tmax = t2; axis = a; sign = dv[a] > 0 ? 1 : -1; }
+  }
+  if (tmax < Math.max(tmin, 0)) return null;
+  return tmax > 0 ? { t: tmax, axis, sign } : null;
+}
+const faceIdxFromHit = hit => hit.axis === 0 ? (hit.sign > 0 ? 2 : 3)
+  : hit.axis === 1 ? (hit.sign > 0 ? 5 : 4)
+  : (hit.sign > 0 ? 0 : 1);
+
+
+/* выборка пикселей кадра: направление, дистанция до коробки, грань, мебель, глубина, цвет */
+function sampleShotPixels(s, cmin, cmax, wallCols) {
+  const c = s.canvas, w = c.width, h = c.height, seg = s.segMask, dep = s.depthMap;
+  const data = c.getContext("2d").getImageData(0, 0, w, h).data;
+  const tanH = Math.tan(32.5 * D2R), tanV = tanH * h / w;
+  const step = Math.max(8, Math.round(w / 64));
+  const gxN = Math.floor((w - 1) / step) + 1, gyN = Math.floor((h - 1) / step) + 1, total = gxN * gyN;
+  const dirs = new Array(total), ts = new Float32Array(total).fill(-1),
+        faces = new Int8Array(total).fill(-1), furn = new Uint8Array(total),
+        dvv = new Float32Array(total).fill(-1), diffs = new Float32Array(total),
+        cols = new Float32Array(3 * total);
+  for (let gy = 0; gy < gyN; gy++) {
+    const py = Math.min(gy * step, h - 1);
+    for (let gx = 0; gx < gxN; gx++) {
+      const px = Math.min(gx * step, w - 1), gi = gy * gxN + gx;
+      const dir = new THREE.Vector3((px / (w - 1) * 2 - 1) * tanH, (1 - py / (h - 1) * 2) * tanV, -1)
+        .applyQuaternion(s.q).normalize();
+      const hit = rayBoxFace(dir, cmin, cmax);
+      if (!hit) continue;
+      dirs[gi] = dir; ts[gi] = hit.t; faces[gi] = faceIdxFromHit(hit);
+      const k = 4 * (py * w + px);
+      const wc = wallCols ? wallCols[faces[gi]] : null;
+      if (wc) diffs[gi] = Math.abs(data[k] - 255 * wc.r) + Math.abs(data[k + 1] - 255 * wc.g) + Math.abs(data[k + 2] - 255 * wc.b);
+      if (seg) {
+        const sx = Math.min(seg.w - 1, Math.round(px * seg.w / w)), sy = Math.min(seg.h - 1, Math.round(py * seg.h / h));
+        if (seg.data[sy * seg.w + sx] === 1) furn[gi] = 1;
+        if (dep) {
+          const dx2 = Math.min(dep.w - 1, Math.round(px * dep.w / w)), dy2 = Math.min(dep.h - 1, Math.round(py * dep.h / h));
+          dvv[gi] = dep.data[dy2 * dep.w + dx2];
+        }
+      } else if (wc && diffs[gi] >= 120) furn[gi] = 1;
+      cols[3 * gi] = data[k] / 255; cols[3 * gi + 1] = data[k + 1] / 255; cols[3 * gi + 2] = data[k + 2] / 255;
+    }
+  }
+  /* медианный фильтр глубины 3x3 — убирает шум карты глубины. Для мебели
+     фильтр вреден: у небольшого объекта большинство соседей — фон, и медиана
+     подменяет глубину объекта глубиной фона (проверено на Sponza), поэтому
+     мебельные пиксели ниже берут сырое значение */
+  let dvOut = dvv;
+  if (dep) {
+    const med = new Float32Array(total);
+    for (let gy = 0; gy < gyN; gy++) for (let gx = 0; gx < gxN; gx++) {
+      const vals = [];
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = gy + dy; if (yy < 0 || yy >= gyN) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = gx + dx; if (xx < 0 || xx >= gxN) continue;
+          const v = dvv[yy * gxN + xx];
+          if (v >= 0) vals.push(v);
+        }
+      }
+      med[gy * gxN + gx] = vals.length ? median(vals) : -1;
+    }
+    dvOut = med;
+  }
+  const samp = [];
+  for (let gi = 0; gi < total; gi++) {
+    if (ts[gi] < 0 || !dirs[gi]) continue;
+    samp.push({
+      gi, dir: dirs[gi], t: ts[gi], face: faces[gi], isFurn: furn[gi] === 1,
+      dv: furn[gi] === 1 && dvv[gi] >= 0 ? dvv[gi] : dvOut[gi], diff: diffs[gi], r: cols[3 * gi], g: cols[3 * gi + 1], b: cols[3 * gi + 2]
+    });
+  }
+  samp.gw = gxN; samp.gh = gyN;
+  return samp;
+}
+
+
+/* ---------- плоскостная декомпозиция мебели (RANSAC) ----------
+   мебель в основном набор плоских граней под углами: вытаскиваем из облака
+   точек плоскости (столешницы, полки, боковины), каждая становится мешем;
+   рёбра и выпуклости, не вошедшие в плоскости, остаются точками */
+function extractPlanes(pos, maxPlanes, tol) {
+  const n = pos.length / 3;
+  const alive = new Uint8Array(n).fill(1);
+  const out = [];
+  const minInl = Math.max(25, n * .03);
+  for (let p = 0; p < maxPlanes; p++) {
+    let aliveN = 0;
+    for (let i = 0; i < n; i++) if (alive[i]) aliveN++;
+    if (aliveN < minInl * 2) break;
+    let best = null;
+    for (let trial = 0; trial < 60; trial++) {
+      let i, j, k;
+      do { i = (Math.random() * n) | 0; } while (!alive[i]);
+      do { j = (Math.random() * n) | 0; } while (!alive[j] || j === i);
+      do { k = (Math.random() * n) | 0; } while (!alive[k] || k === i || k === j);
+      const ax = pos[3 * j] - pos[3 * i], ay = pos[3 * j + 1] - pos[3 * i + 1], az = pos[3 * j + 2] - pos[3 * i + 2];
+      const bx = pos[3 * k] - pos[3 * i], by = pos[3 * k + 1] - pos[3 * i + 1], bz = pos[3 * k + 2] - pos[3 * i + 2];
+      let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+      const nl = Math.hypot(nx, ny, nz);
+      if (nl < 1e-6) continue;
+      nx /= nl; ny /= nl; nz /= nl;
+      const dd = -(nx * pos[3 * i] + ny * pos[3 * i + 1] + nz * pos[3 * i + 2]);
+      let cnt = 0;
+      for (let q = 0; q < n; q++) {
+        if (!alive[q]) continue;
+        if (Math.abs(nx * pos[3 * q] + ny * pos[3 * q + 1] + nz * pos[3 * q + 2] + dd) < tol) cnt++;
+      }
+      if (!best || cnt > best.cnt) best = { nx, ny, nz, dd, cnt };
+    }
+    if (!best || best.cnt < minInl) break;
+    const inl = [];
+    let cx = 0, cy = 0, cz = 0;
+    for (let q = 0; q < n; q++) {
+      if (!alive[q]) continue;
+      const dist = best.nx * pos[3 * q] + best.ny * pos[3 * q + 1] + best.nz * pos[3 * q + 2] + best.dd;
+      if (Math.abs(dist) < tol) { inl.push(q); cx += pos[3 * q]; cy += pos[3 * q + 1]; cz += pos[3 * q + 2]; }
+    }
+    /* нормаль — к камере (она в начале координат): у видимой грани d > 0 */
+    if (best.dd < 0) {
+      best.nx = -best.nx; best.ny = -best.ny; best.nz = -best.nz; best.dd = -best.dd;
+    }
+    out.push({ n: [best.nx, best.ny, best.nz], d: best.dd, idx: inl });
+    inl.forEach(q => { alive[q] = 0; });
+  }
+  return out;
+}
+
+
+/* меш одной плоскости: точки -> сетка в базисе плоскости -> треугольники,
+   вершины прижимаются точно к плоскости */
+function buildPlaneMesh(pos, col, plane, cell) {
+  const n = plane.n;
+  const a = Math.abs(n[0]) < .9 ? [1, 0, 0] : [0, 0, 1];
+  let ux = n[1] * a[2] - n[2] * a[1], uy = n[2] * a[0] - n[0] * a[2], uz = n[0] * a[1] - n[1] * a[0];
+  const ul = Math.hypot(ux, uy, uz);
+  if (ul < 1e-9) return null;
+  ux /= ul; uy /= ul; uz /= ul;
+  const vx = n[1] * uz - n[2] * uy, vy = n[2] * ux - n[0] * uz, vz = n[0] * uy - n[1] * ux;
+  const cells = new Map();
+  plane.idx.forEach(q => {
+    const X = pos[3 * q], Y = pos[3 * q + 1], Z = pos[3 * q + 2];
+    const gu = Math.round((X * ux + Y * uy + Z * uz) / cell), gv = Math.round((X * vx + Y * vy + Z * vz) / cell);
+    const key = gu + "|" + gv;
+    let e = cells.get(key);
+    if (!e) { e = { gu, gv, x: 0, y: 0, z: 0, r: 0, g: 0, b: 0, c: 0 }; cells.set(key, e); }
+    e.x += X; e.y += Y; e.z += Z; e.r += col[3 * q]; e.g += col[3 * q + 1]; e.b += col[3 * q + 2]; e.c++;
+  });
+  cells.forEach(e => {
+    e.x /= e.c; e.y /= e.c; e.z /= e.c; e.r /= e.c; e.g /= e.c; e.b /= e.c;
+    const dist = n[0] * e.x + n[1] * e.y + n[2] * e.z + plane.d;
+    e.x -= n[0] * dist; e.y -= n[1] * dist; e.z -= n[2] * dist;
+  });
+  const P = e => [e.x, e.y, e.z], C = e => [e.r, e.g, e.b];
+  const positions = [], colors = [];
+  cells.forEach(e => {
+    const r = cells.get((e.gu + 1) + "|" + e.gv), t = cells.get(e.gu + "|" + (e.gv + 1)), rt = cells.get((e.gu + 1) + "|" + (e.gv + 1));
+    if (!r || !t || !rt) return;
+    [P(e), P(rt), P(r), P(e), P(t), P(rt)].forEach(p => positions.push(p[0], p[1], p[2]));
+    [C(e), C(rt), C(r), C(e), C(t), C(rt)].forEach(c => colors.push(c[0], c[1], c[2]));
+  });
+  if (positions.length < 6) return null;
+  const geo = new THREE.BufferGeometry;
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+}
+
+
+/* связные компоненты мебели на сетке кадра — отдельные объекты */
+function furnComponents(recs, gw) {
+  const byGi = new Map();
+  recs.forEach(r => byGi.set(r.gi, r));
+  const seen = new Set(), comps = [];
+  recs.forEach(r => {
+    if (seen.has(r.gi)) return;
+    const comp = [], queue = [r.gi];
+    seen.add(r.gi);
+    while (queue.length) {
+      const gi = queue.pop(), gx = gi % gw;
+      comp.push(byGi.get(gi));
+      [[gi - 1, gx === 0], [gi + 1, gx === gw - 1], [gi - gw, false], [gi + gw, false]].forEach(([ngi, edge]) => {
+        if (edge || ngi < 0 || seen.has(ngi) || !byGi.has(ngi)) return;
+        seen.add(ngi);
+        queue.push(ngi);
+      });
+    }
+    comps.push(comp);
+  });
+  return comps;
+}
+
+
+/* ---------- калибровка глубины (робастная, вместо 2-параметрической регрессии) ----------
+   Depth-Anything даёт обратную относительную глубину dv ~ 1/расстояние.
+   Для пикселей стен расстояние известно (t до коробки) => k = median(t * dv).
+   Тогда метрика для любой точки кадра: dist = k / dv. Один параметр = устойчиво. */
+function robustMedian(a) {
+  const m = median(a.slice());
+  const keep = a.filter(v => Math.abs(v - m) < .2 * m);
+  return keep.length >= a.length * .5 ? median(keep) : m;
+}
+function calibrateDepth(samp) {
+  const ks = [];
+  for (const sm of samp)
+    if (!sm.isFurn && sm.dv > 0.02 && Math.abs(sm.dir.y) < .75) ks.push(sm.t * sm.dv);
+  if (ks.length < 30) return null;
+  const k = robustMedian(ks);
+  return k > 0.1 ? k : null;
+}
+/* якорь абсолютного масштаба: пол заведомо на 1.4 м ниже камеры,
+   поэтому для пикселей пола метрическое расстояние известно без коробки */
+function floorAnchor(samp) {
+  const kfs = [];
+  for (const sm of samp)
+    if (!sm.isFurn && sm.dv > 0.02 && sm.dir.y < -.8) kfs.push(1.4 / -sm.dir.y * sm.dv);
+  return kfs.length >= 25 ? robustMedian(kfs) : null;
+}
+/* якорь потолка: потолок заведомо на (H-1.4) м выше камеры (если введённая H верна) */
+function ceilAnchor(samp, hTop) {
+  const kcs = [];
+  for (const sm of samp)
+    if (!sm.isFurn && sm.dv > 0.02 && sm.dir.y > .8) kcs.push(hTop / sm.dir.y * sm.dv);
+  return kcs.length >= 25 ? robustMedian(kcs) : null;
+}
+const depthDistOf = (sm, k) => sm.dv > 0.02 ? k / sm.dv : -1;
+
+
+/* слияние точек в воксели + статистическое удаление выбросов (борьба с "кашей") */
+function fusePoints(pos, col, VS, denoise) {
+  const map = new Map();
+  for (let i = 0; i < pos.length; i += 3) {
+    const gx = Math.round(pos[i] / VS), gy = Math.round(pos[i + 1] / VS), gz = Math.round(pos[i + 2] / VS);
+    const key = gx + "|" + gy + "|" + gz;
+    let e = map.get(key);
+    if (!e) { e = { x: 0, y: 0, z: 0, r: 0, g: 0, b: 0, n: 0, gx, gy, gz }; map.set(key, e); }
+    e.x += pos[i]; e.y += pos[i + 1]; e.z += pos[i + 2];
+    e.r += col[i]; e.g += col[i + 1]; e.b += col[i + 2];
+    e.n++;
+  }
+  /* чистка шума: изолированный воксель удаляем только если таких немного
+     (≤25% сцены) — иначе это компактный объект, снятый малым числом точек,
+     и правило целиком уничтожало ТВ, стулья и любую мелкую мебель */
+  const entries = [];
+  map.forEach(e => entries.push(e));
+  const iso = new Set();
+  if (denoise) {
+    entries.forEach(e => {
+      let nb = 0;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        if (!dx && !dy && !dz) continue;
+        if (map.has((e.gx + dx) + "|" + (e.gy + dy) + "|" + (e.gz + dz))) nb++;
+      }
+      if (nb === 0 && e.n < 4) iso.add(e);
+    });
+    if (iso.size > entries.length * .25) iso.clear();
+  }
+  const out = { pos: [], col: [] };
+  entries.forEach(e => {
+    if (iso.has(e)) return;
+    out.pos.push(e.x / e.n, e.y / e.n, e.z / e.n);
+    out.col.push(e.r / e.n, e.g / e.n, e.b / e.n);
+  });
+  return out;
+}
+
+
+/* ---------- ИИ: сегментация мебели и глубина ---------- */
+let segPipe = null, segBusy = false, depthPipe = null, tfPromise = null;
+const SEG_MODEL = "Xenova/segformer-b0-finetuned-ade-512-512";
+const DEPTH_MODEL = "onnx-community/depth-anything-v2-small";
+const FURN_KEYWORDS = ["bed", "sofa", "couch", "chair", "table", "desk", "wardrobe", "cabinet", "shelf", "shelv",
+  "refrigerator", "television", "tv", "oven", "stove", "microwave", "sink", "toilet", "dresser", "bench", "stool",
+  "chest", "counter", "lamp", "plant", "rug", "carpet", "curtain", "picture", "painting", "luggage", "piano",
+  "monitor", "box", "basket", "towel"];
+const isFurnitureLabel = label => FURN_KEYWORDS.some(k => (label || "").toLowerCase().includes(k));
+
+
+async function getTF() {
+  if (!tfPromise)
+    tfPromise = import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.5")
+      .then(tf => { tf.env.allowLocalModels = false; return tf; });
+  return tfPromise;
+}
+async function getSegmenter() {
+  if (segPipe) return segPipe;
+  const tf = await getTF();
+  segPipe = await tf.pipeline("semantic-segmentation", SEG_MODEL, { dtype: "q8" });
+  return segPipe;
+}
+async function getDepther() {
+  if (depthPipe) return depthPipe;
+  const tf = await getTF();
+  depthPipe = await tf.pipeline("depth-estimation", DEPTH_MODEL, { dtype: "q8" });
+  return depthPipe;
+}
+
+
+function fitTo64(cv, maxSide) {
+  const sc = Math.min(1, maxSide / Math.max(cv.width, cv.height));
+  const w = Math.max(64, 64 * Math.round(cv.width * sc / 64)), h = Math.max(64, 64 * Math.round(cv.height * sc / 64));
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  c.getContext("2d").drawImage(cv, 0, 0, w, h);
+  return c;
+}
+
+
+async function segmentShot(s) {
+  if (s.segMask) return s.segMask;
+  const pipe = await getSegmenter();
+  const small = fitTo64(s.canvas, 512);
+  const out = await pipe(small.toDataURL("image/jpeg", .85));
+  const w = small.width, h = small.height, mask = new Uint8Array(w * h);
+  (Array.isArray(out) ? out : [out]).forEach(seg => {
+    if (!isFurnitureLabel(seg.label)) return;
+    const m = seg.mask, mw = m.width, mh = m.height;
+    for (let y = 0; y < h; y++) {
+      const sy = Math.min(mh - 1, Math.round(y * mh / h));
+      for (let x = 0; x < w; x++) {
+        const sx = Math.min(mw - 1, Math.round(x * mw / w));
+        if (m.data && m.data[sy * mw + sx] > 0) mask[y * w + x] = 1;
+      }
+    }
+  });
+  return s.segMask = { data: mask, w, h };
+}
+async function depthShot(s) {
+  if (s.depthMap) return s.depthMap;
+  const pipe = await getDepther();
+  const small = fitTo64(s.canvas, 384);
+  const dimg = (await pipe(small.toDataURL("image/jpeg", .85))).depth;
+  const w = small.width, h = small.height, vals = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const sy = Math.min(dimg.height - 1, Math.round(y * dimg.height / h));
+    for (let x = 0; x < w; x++) {
+      const sx = Math.min(dimg.width - 1, Math.round(x * dimg.width / w));
+      vals[y * w + x] = dimg.data[sy * dimg.width + sx] / 255;
+    }
+  }
+  return s.depthMap = { data: vals, w, h };
+}
+async function ensureSegMasks(cb) { let done = 0; for (const s of shots) { await segmentShot(s); cb && cb(++done, shots.length); } }
+async function ensureDepthMasks(cb) { let done = 0; for (const s of shots) { await depthShot(s); cb && cb(++done, shots.length); } }
+
+
+/* ---------- цвет полос (для стен/пола/потолка) ---------- */
+function bandColor(s, fromTop) {
+  const c = s.canvas, ctx = c.getContext("2d");
+  const bandH = Math.max(2, Math.round(.3 * c.height));
+  const y0 = fromTop ? 0 : c.height - bandH;
+  const d = ctx.getImageData(0, y0, c.width, bandH).data;
+  const rs = [], gs = [], bs = [];
+  for (let k = 0; k < d.length; k += 4) { rs.push(d[k]); gs.push(d[k + 1]); bs.push(d[k + 2]); }
+  return new THREE.Color(median(rs) / 255, median(gs) / 255, median(bs) / 255);
+}
+function avgColor(cols) {
+  const c = new THREE.Color(0, 0, 0);
+  cols.forEach(x => c.add(x));
+  return c.multiplyScalar(1 / cols.length);
+}
+
+
+/* ---------- режим "Облако" ---------- */
+function buildCloud() {
+  mode3dKind = "cloud";
+  $("dimPanel").hidden = false;
+  $("hint3d").textContent = "🕹 Джойстик слева — ходить, палец — осмотреться";
+  updateModeButtons();
+  if (group) { scene.remove(group); disposeGroup(group); }
+  group = new THREE.Group();
+  scene.fog = new THREE.Fog(0, 2.5, 18);
+  const min = boxMin(), max = boxMax();
+  const box = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(roomDims.w, roomDims.h, roomDims.l)),
+    new THREE.LineBasicMaterial({ color: 4491519, transparent: true, opacity: .35 }));
+  box.position.y = roomDims.h / 2 - 1.4;
+  group.add(box);
+  const grid = new THREE.GridHelper(Math.max(roomDims.w, roomDims.l), 12, 65433, 672819);
+  grid.position.y = -1.39;
+  group.add(grid);
+  const positions = [], colors = [];
+  shots.forEach(s => {
+    const samp = sampleShotPixels(s, min, max, null);
+    const k = calibrateDepth(samp);
+    samp.forEach(sm => {
+      let t = sm.t;
+      if (k) { const te = depthDistOf(sm, k); if (te > 0) t = Math.min(sm.t, te); }
+      const j = .015;
+      positions.push(sm.dir.x * t + (Math.random() - .5) * j, sm.dir.y * t + (Math.random() - .5) * j, sm.dir.z * t + (Math.random() - .5) * j);
+      colors.push(sm.r, sm.g, sm.b);
+    });
+  });
+  const fused = fusePoints(positions, colors, .04);
+  const geo = new THREE.BufferGeometry;
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(fused.pos, 3));
+  geo.setAttribute("color", new THREE.Float32BufferAttribute(fused.col, 3));
+  group.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: .05, vertexColors: true, sizeAttenuation: true })));
+  scene.add(group);
+  flyPos.set(0, 0, 0);
+}
+
+
+/* ---------- режим "Комната" (текстуры на стенах) ---------- */
+function assignFaces() {
+  const assigned = shots.map(s => {
+    const f = forwardOf(s.q);
+    let best = -1, bs = .45;
+    for (let i = 0; i < 6; i++) {
+      const d = f.dot(rotNormal(i));
+      if (d > bs) { bs = d; best = i; }
+    }
+    return best;
+  });
+  const has = [0, 0, 0, 0, 0, 0];
+  assigned.forEach(a => { if (a >= 0) has[a]++; });
+  return { assigned, has };
+}
+function rotFromWallPts(pts) {
+  /* грубая оценка — 4-фолд симметрия азимутов */
+  let sc = 0, ss = 0;
+  pts.forEach(wp => {
+    const phi = Math.atan2(wp.p.x, wp.p.z);
+    sc += Math.cos(4 * phi); ss += Math.sin(4 * phi);
+  });
+  const phiEst = Math.hypot(sc, ss) < 1e-6 ? 0 : .25 * Math.atan2(ss, sc);
+  /* уточнение: при камере НЕ в центре плотность точек по стенам несимметрична
+     (ближняя стена занимает больше кадров) и 4-фолд оценка уплывает на десятки
+     градусов. Перебираем угол (период 90°) и минимизируем разброс точек
+     относительно 4 плоскостей — ровно то, что детекция стен делает дальше */
+  const N = pts.length;
+  if (N < 50) return phiEst;
+  const px = new Float32Array(N), pz = new Float32Array(N), pphi = new Float32Array(N);
+  pts.forEach((wp, i) => { px[i] = wp.p.x; pz[i] = wp.p.z; pphi[i] = Math.atan2(wp.p.x, wp.p.z); });
+  let bestT = phiEst, bestErr = Infinity;
+  for (let t = phiEst - Math.PI / 4; t <= phiEst + Math.PI / 4 + 1e-9; t += Math.PI / 180) {
+    let err = 0;
+    for (let k = 0; k < 4; k++) {
+      const a = t + k * Math.PI / 2;
+      const nx = Math.sin(a), nz = Math.cos(a);
+      const ds = [];
+      for (let i = 0; i < N; i++) {
+        let dd = pphi[i] - a;
+        dd = Math.atan2(Math.sin(dd), Math.cos(dd));
+        if (dd > -Math.PI / 4 && dd < Math.PI / 4) ds.push(px[i] * nx + pz[i] * nz);
+      }
+      if (ds.length < 10) { err += 1e9; continue; }
+      const m = median(ds);
+      for (let j = 0; j < ds.length; j++) err += Math.abs(ds[j] - m);
+    }
+    if (err < bestErr) { bestErr = err; bestT = t; }
+  }
+  return bestT;
+}
+function estimateRoomRot() {
+  if (!shots.length || !shots.every(s => s.segMask && s.depthMap)) return roomRot = 0;
+  const pts = [];
+  shots.forEach(s => {
+    const samp = sampleShotPixels(s, boxMin(), boxMax(), null);
+    const k = calibrateDepth(samp);
+    if (!k) return;
+    samp.forEach(sm => {
+      if (sm.isFurn || sm.dv < 0) return;
+      const te = depthDistOf(sm, k);
+      if (te > .3 && te <= sm.t + .5 && Math.abs(sm.dir.y) < .6)
+        pts.push({ p: new THREE.Vector3(sm.dir.x * te, sm.dir.y * te, sm.dir.z * te), dir: sm.dir });
+    });
+  });
+  return roomRot = pts.length >= 50 ? rotFromWallPts(pts) : 0;
+}
+
+
+function buildRoom() {
+  mode3dKind = "room";
+  $("dimPanel").hidden = false;
+  $("hint3d").textContent = "Каждый кадр ложит текстуру только на ту стену, на которую смотрел";
+  updateModeButtons();
+  scene.fog = null;
+  if (group) { scene.remove(group); disposeGroup(group); }
+  group = new THREE.Group();
+  const box = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(roomDims.w, roomDims.h, roomDims.l)),
+    new THREE.LineBasicMaterial({ color: 4491519, transparent: true, opacity: .5 }));
+  box.position.y = roomDims.h / 2 - 1.4;
+  group.add(box);
+  const min = boxMin(), max = boxMax(), tanH = Math.tan(32.5 * D2R);
+  estimateRoomRot();
+  const { assigned, has } = assignFaces();
+  shots.forEach((s, si) => {
+    const tex = makeTexture(s.feathered), w = s.feathered.width, h = s.feathered.height;
+    const step = Math.max(10, Math.round(w / 48));
+    const nx = Math.floor((w - 1) / step) + 1, ny = Math.floor((h - 1) / step) + 1, tanV = tanH * h / w;
+    const nodes = [];
+    for (let gy = 0; gy < ny; gy++) for (let gx = 0; gx < nx; gx++) {
+      const px = Math.min(gx * step, w - 1), py = Math.min(gy * step, h - 1);
+      const dir = new THREE.Vector3((px / (w - 1) * 2 - 1) * tanH, (1 - py / (h - 1) * 2) * tanV, -1)
+        .applyQuaternion(s.q).normalize();
+      const hit = rayBoxFace(rotY(dir, -roomRot), min, max);
+      nodes.push(hit ? { p: rotY(dir.multiplyScalar(hit.t), roomRot), face: faceIdxFromHit(hit) } : null);
+    }
+    const positions = [], uvs = [];
+    const uvAt = (gx, gy) => {
+      const px = Math.min(gx * step, w - 1), py = Math.min(gy * step, h - 1);
+      uvs.push(px / (w - 1), 1 - py / (h - 1));
+    };
+    for (let gy = 0; gy < ny - 1; gy++) for (let gx = 0; gx < nx - 1; gx++) {
+      const i00 = gy * nx + gx, i10 = i00 + 1, i01 = i00 + nx, i11 = i01 + 1;
+      const n00 = nodes[i00], n10 = nodes[i10], n01 = nodes[i01], n11 = nodes[i11];
+      if (!(n00 && n10 && n01 && n11)) continue;
+      if (n00.face !== n10.face || n00.face !== n01.face || n00.face !== n11.face) continue;
+      if (has[n00.face] > 0 && assigned[si] !== n00.face) continue;
+      positions.push(n00.p.x, n00.p.y, n00.p.z, n11.p.x, n11.p.y, n11.p.z, n10.p.x, n10.p.y, n10.p.z);
+      uvAt(gx, gy); uvAt(gx + 1, gy + 1); uvAt(gx + 1, gy);
+      positions.push(n00.p.x, n00.p.y, n00.p.z, n01.p.x, n01.p.y, n01.p.z, n11.p.x, n11.p.y, n11.p.z);
+      uvAt(gx, gy); uvAt(gx, gy + 1); uvAt(gx + 1, gy + 1);
+    }
+    if (!positions.length) { tex.dispose(); return; }
+    const geo = new THREE.BufferGeometry;
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    mesh.renderOrder = si;
+    group.add(mesh);
+  });
+  scene.add(group);
+  flyPos.set(0, 0, 0);
+}
+
+
+/* ---------- режим "Стены+мебель" (основная починка) ---------- */
+function nearestWall(walls, dir) {
+  let best = null, bd = Math.PI / 4;
+  walls.forEach(w => {
+    let dd = Math.atan2(dir.x, dir.z) - Math.atan2(w.n.x, w.n.z);
+    dd = Math.abs(Math.atan2(Math.sin(dd), Math.cos(dd)));
+    if (dd < bd) { bd = dd; best = w; }
+  });
+  return best;
+}
+/* точное пересечение луча со всеми 4 плоскостями — берём ближнюю,
+   а не «ближайшую по углу»: у угла комнаты луч бьёт в другую стену,
+   чем подсказывает угол луча, из-за чего объекты у углов резались */
+function wallHitT(walls, dir) {
+  let bt = Infinity, bn = null;
+  walls.forEach(w => {
+    const denom = dir.dot(w.n);
+    if (denom <= .1) return;
+    const t = w.d / denom;
+    if (t > .3 && t < bt) { bt = t; bn = w.n; }
+  });
+  return bn ? { t: bt, n: bn } : null;
+}
+
+
+function buildClean() {
+  mode3dKind = "clean";
+  $("dimPanel").hidden = false;
+  $("hint3d").textContent = "Стены + мебель: плоскости (ИИ) и точки · 🕹 слева — ходить";
+  updateModeButtons();
+  scene.fog = null;
+  if (group) { scene.remove(group); disposeGroup(group); }
+  group = new THREE.Group();
+  const H = roomDims.h, W = roomDims.w, L = roomDims.l;
+
+
+  /* средние цвета стен/пола/потолка по кадрам */
+  const wallCols = {};
+  for (let f = 0; f < 4; f++) {
+    const n = rotY(FACE_NORMALS[f], roomRot), cols = [];
+    shots.forEach(s => { if (forwardOf(s.q).dot(n) > .5) cols.push(bandColor(s, true)); });
+    if (cols.length) wallCols[f] = avgColor(cols);
+  }
+  const downCols = [], upCols = [];
+  shots.forEach(s => {
+    const fy = forwardOf(s.q).y;
+    if (fy < -.7) downCols.push(bandColor(s, false));
+    else if (fy > .7) upCols.push(bandColor(s, true));
+  });
+  if (downCols.length) wallCols[4] = avgColor(downCols);
+  if (upCols.length) wallCols[5] = avgColor(upCols);
+
+
+  /* выборка + калибровка глубины каждого кадра */
+  const wideBox = () => {
+    const a = boxMin(), b = boxMax();
+    return [new THREE.Vector3(a.x * 1.6, a.y, a.z * 1.6),
+      new THREE.Vector3(b.x * 1.6, b.y + .6, b.z * 1.6)];
+  };
+  let [cmin, cmax] = wideBox();
+  let samps = shots.map(s => sampleShotPixels(s, cmin, cmax, wallCols));
+  /* калибровка — по ОБЫЧНОЙ коробке: она сравнивает глубину ИИ с введёнными
+     размерами; расширенная коробка дала бы k, раздутый в 1.6 раза */
+  let calibs = shots.map(s => calibrateDepth(sampleShotPixels(s, boxMin(), boxMax(), null)));
+
+
+  /* --- пара якорей пол/потолок: вычисляет РЕАЛЬНУЮ высоту камеры.
+     Пол заведомо на 1.4 м ниже камеры, потолок на (H-1.4) выше. Из отношения
+     калибровок kF/kC восстанавливается истинная высота камеры --- */
+  const computeAnchor = () => {
+    const hTop = roomDims.h - 1.4;
+    const kF = samps.map(s => floorAnchor(s));
+    const kC = samps.map(s => ceilAnchor(s, hTop));
+    const fList = kF.filter(k => k > 0), cList = kC.filter(k => k > 0);
+    const kFm = fList.length >= 2 ? robustMedian(fList) : 0;
+    const kCm = cList.length >= 2 ? robustMedian(cList) : 0;
+    let aMed = kFm, h = 1.4, cDist = 0, fAdj = 1, paired = false;
+    if (kFm > 0 && kCm > 0) {
+      const r = kFm / kCm;
+      const hEst = 1.4 * roomDims.h / (r * (roomDims.h - 1.4) + 1.4);
+      /* верхний порог 1.75: при РАВНОМЕРНО завышенных размерах комнаты пара
+         пол/потолок неотличима от "камера выше" (моно-неоднозначность масштаба).
+         Телефон держат в руках — высота камеры правдоподобна до ~1.75 м;
+         если оценка выше — считаем виноватыми введённые размеры (авто-масштаб) */
+      if (hEst > 1 && hEst < 1.75 && Math.abs(hEst - 1.4) > .06) {
+        const kP = kFm * hEst / 1.4;
+        const medBox = robustMedian(calibs.filter(k => k > 0));
+        if (!(medBox > 0) || Math.abs(medBox - kP) < Math.abs(medBox - kFm)) {
+          h = hEst; aMed = kP; fAdj = hEst / 1.4; cDist = hTop * kP / kCm; paired = true;
+        }
+      }
+    }
+    return { aMed, h, cDist, fAdj, paired };
+  };
+  /* --- офсет камеры от центра комнаты: при смещении калибровки кадров
+     разбрасываются по направлениям (стены ближе/дальше). Подбираем офсет,
+     при котором разброс (MAD) калибровок минимален --- */
+  const fixCalibOffset = () => {
+    const valid = [];
+    calibs.forEach((k, i) => { if (k > 0) valid.push(i); });
+    if (valid.length < 3) return;
+    const madOf = arr => {
+      const m = median(arr.slice());
+      return median(arr.map(v => Math.abs(v - m)));
+    };
+    const err0 = madOf(valid.map(i => calibs[i]));
+    if (!(err0 > .02)) return;
+    const bMin0 = boxMin(), bMax0 = boxMax();
+    const dirs = shots.map(s => forwardOf(s.q));
+    const corrAt = (ox, oz) => {
+      const mn = new THREE.Vector3(bMin0.x - ox, bMin0.y, bMin0.z - oz);
+      const mx = new THREE.Vector3(bMax0.x - ox, bMax0.y, bMax0.z - oz);
+      const corr = [];
+      for (const i of valid) {
+        const hitC = rayBoxFace(dirs[i], bMin0, bMax0);
+        const hitO = rayBoxFace(dirs[i], mn, mx);
+        if (!hitC || !hitO || hitC.t <= .3 || hitO.t <= .3) return null;
+        corr.push(calibs[i] * hitO.t / hitC.t);
+      }
+      return corr;
+    };
+    let bestErr = err0, bestOx = 0, bestOz = 0;
+    const lim = Math.min(1.5, Math.min(roomDims.w, roomDims.l) / 2 - .2);
+    for (let ox = -lim; ox <= lim + 1e-9; ox += .1)
+      for (let oz = -lim; oz <= lim + 1e-9; oz += .1) {
+        const corr = corrAt(ox, oz);
+        if (!corr) continue;
+        const e = madOf(corr);
+        if (e < bestErr) { bestErr = e; bestOx = ox; bestOz = oz; }
+      }
+    if (bestErr < err0 * .6 && (bestOx || bestOz)) {
+      const corr = corrAt(bestOx, bestOz);
+      if (corr) valid.forEach((i, j) => { calibs[i] = corr[j]; });
+    }
+  };
+  let anch = computeAnchor();
+  fixCalibOffset();
+  /* авто-масштаб: сравниваем метрический якорь пол/потолок с калибровкой
+     по введённой коробке — расхождение = введённые размеры неточны */
+  let sFac = 1;
+  {
+    const medBox0 = robustMedian(calibs.filter(k => k > 0));
+    if (anch.aMed > 0 && medBox0 > 0) sFac = anch.aMed / medBox0;
+    if (!(sFac > .6 && sFac < 1.6) || Math.abs(sFac - 1) < .05) sFac = 1;
+  }
+  if (sFac !== 1) {
+    roomDims = {
+      w: Math.min(20, Math.max(1, +(roomDims.w * sFac).toFixed(2))),
+      l: Math.min(20, Math.max(1, +(roomDims.l * sFac).toFixed(2))),
+      h: Math.min(10, Math.max(1, +(roomDims.h * sFac).toFixed(2)))
+    };
+    $("dimW").value = roomDims.w; $("dimL").value = roomDims.l; $("dimH").value = roomDims.h;
+    [cmin, cmax] = wideBox();
+    samps = shots.map(s => sampleShotPixels(s, cmin, cmax, wallCols));
+    calibs = shots.map(s => calibrateDepth(sampleShotPixels(s, boxMin(), boxMax(), null)));
+    fixCalibOffset();
+    warnMsg.textContent = "📐 Масштаб комнаты уточнён: ×" + sFac.toFixed(2) + (anch.paired ? " · камера на " + anch.h.toFixed(2) + " м" : "");
+    setTimeout(() => { warnMsg.textContent = ""; }, 6000);
+  } else if (anch.paired) {
+    warnMsg.textContent = "📐 Камера на " + anch.h.toFixed(2) + " м";
+    setTimeout(() => { warnMsg.textContent = ""; }, 6000);
+  }
+
+
+  /* метрический масштаб из якоря пола: пол ровно на 1.4 м ниже камеры, поэтому
+     глубина пола получается в метрах без опоры на введённые размеры. Калибровка по
+     коробке привязывает глубину к введённым стенам — любое расхождение размеров
+     растягивает мебель вдоль взгляда (проверено на реальной модели Sponza) */
+  const anchorMed = anch.aMed;
+  const camH = anch.h > 0 ? anch.h : 1.4;
+  const ceilDist = anch.cDist;
+  const anchorK = samps.map(samp => {
+    const kf = floorAnchor(samp);
+    return kf && kf > 0 ? kf * anch.fAdj : 0;
+  });
+  calibs = calibs.map((k, i) => {
+    if (anchorMed > 0 && anchorK[i] > 0 && Math.abs(anchorK[i] - anchorMed) < .2 * anchorMed) return anchorK[i];
+    if (anchorMed > 0 && anchorK[i] > 0) return anchorMed;
+    if (anchorMed > 0) return anchorMed;
+    return k;
+  });
+
+
+  /* вертикальная привязка сцены: пол на -camH (камера ЗАВЕДОМО на camH над полом —
+     вычислено парой якорей), потолок на ceilDist (если пара сошлась) */
+  const floorY = camH > 0 ? -camH : -1.4;
+  const y1 = ceilDist > 0 ? ceilDist : H - 1.4;
+  const ym = (floorY + y1) / 2;
+
+
+  /* точки стен по глубине -> оценка поворота комнаты */
+  const wallPts = [];
+  samps.forEach((samp, i) => {
+    const k = calibs[i];
+    if (!k) return;
+    samp.forEach(sm => {
+      if (sm.isFurn || sm.dv < 0) return;
+      const te = depthDistOf(sm, k);
+      if (te > .3 && te <= sm.t + .6 && Math.abs(sm.dir.y) < .6)
+        wallPts.push({ p: new THREE.Vector3(sm.dir.x * te, sm.dir.y * te, sm.dir.z * te), dir: sm.dir });
+    });
+  });
+  roomRot = wallPts.length >= 50 ? rotFromWallPts(wallPts) : 0;
+
+
+  /* детекция плоскостей стен (расстояние до каждой из 4 стен) */
+  const walls = [];
+  for (let i = 0; i < 4; i++) {
+    const a = roomRot + i * Math.PI / 2;
+    const n = new THREE.Vector3(Math.sin(a), 0, Math.cos(a));
+    const ds = [];
+    wallPts.forEach(wp => {
+      /* точку назначаем по азимуту САМОЙ точки, а не луча: при камере не
+         строго в центре луч может указывать на соседнюю стену, хотя точка
+         лежит на этой — иначе медиана d размазывается и стены «плывут» */
+      let dd = Math.atan2(wp.p.x, wp.p.z) - a;
+      dd = Math.atan2(Math.sin(dd), Math.cos(dd));
+      if (Math.abs(dd) < Math.PI / 4) {
+        const d = wp.p.dot(n);
+        if (d > .3) ds.push(d);
+      }
+    });
+    walls.push(ds.length >= 15 ? { n, d: median(ds) } : { n, d: (i % 2 === 0 ? L : W) / 2 });
+  }
+  const maxD = Math.max(...walls.map(w => w.d));
+
+
+  /* коррекция масштаба глубины кадра по известным стенам */
+  const shotScale = samps.map((samp, i) => {
+    const k = calibs[i];
+    if (!k) return 1;
+    const rs = [];
+    samp.forEach(sm => {
+      if (sm.isFurn || sm.dv < 0) return;
+      const te = depthDistOf(sm, k);
+      if (te <= .3) return;
+      const hit = wallHitT(walls, sm.dir);
+      if (!hit) return;
+      if (hit.t > .3) rs.push(hit.t / te);
+    });
+    if (rs.length < 10) return 1;
+    const s = median(rs);
+    return s > .8 && s < 1.25 ? s : 1;
+  });
+
+
+  /* меши стен */
+  walls.forEach((wl, i) => {
+    const cols = [];
+    shots.forEach(s => {
+      const f = forwardOf(s.q);
+      if (Math.abs(f.y) > .7) return;
+      let dd = Math.atan2(f.x, f.z) - (roomRot + i * Math.PI / 2);
+      dd = Math.atan2(Math.sin(dd), Math.cos(dd));
+      if (Math.abs(dd) < Math.PI / 4) cols.push(bandColor(s, true));
+    });
+    const color = cols.length ? avgColor(cols) : new THREE.Color([12174537, 11582400, 12766416, 11056056][i]);
+    const left = walls[(i + 3) % 4].d, right = walls[(i + 1) % 4].d;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(left + right + .2, y1 - floorY),
+      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
+    mesh.position.set(wl.n.x * wl.d, ym, wl.n.z * wl.d);
+    mesh.rotation.y = Math.atan2(wl.n.x, wl.n.z);
+    group.add(mesh);
+  });
+
+
+  /* пол и потолок */
+  const floorCeil = 2 * maxD + .4;
+  const fm = new THREE.Mesh(new THREE.PlaneGeometry(floorCeil, floorCeil),
+    new THREE.MeshBasicMaterial({ color: 7037783, side: THREE.DoubleSide }));
+  fm.rotation.x = -Math.PI / 2; fm.position.y = floorY;
+  group.add(fm);
+  const cm = new THREE.Mesh(new THREE.PlaneGeometry(floorCeil, floorCeil),
+    new THREE.MeshBasicMaterial({ color: 15263972, side: THREE.DoubleSide }));
+  cm.rotation.x = Math.PI / 2; cm.position.y = y1;
+  group.add(cm);
+
+
+  /* точки мебели: глубина ИИ + объектная обработка (связные компоненты):
+     1) выбросы внутри объекта (ТВ-экран и т.п.) заменяются медианой объекта;
+     2) выпуклость от стены растягивается ×1.3 — ИИ сжимает объём мебели */
+  const fpos = [], fcol = [];
+  samps.forEach((samp, i) => {
+    const k = calibs[i];
+    if (!k) {
+      samp.forEach(sm => {
+        if (!sm.isFurn) return;
+        const nrm = rotNormal(sm.face);
+        const bulge = clamp(sm.diff / 765 * 1.2, .2, .7);
+        let fy = sm.dir.y * sm.t - nrm.y * bulge;
+        if (fy < floorY - .6) fy = floorY; else if (fy > y1 + .6) fy = y1;
+        fpos.push(sm.dir.x * sm.t - nrm.x * bulge, fy, sm.dir.z * sm.t - nrm.z * bulge);
+        fcol.push(sm.r, sm.g, sm.b);
+      });
+      return;
+    }
+    const recs = [];
+    samp.forEach(sm => {
+      if (!sm.isFurn) return;
+      let te = depthDistOf(sm, k) * shotScale[i];
+      if (!(te > .25)) return;
+      let wallT = -1;
+      const hit = wallHitT(walls, sm.dir);
+      if (hit) {
+        wallT = hit.t;
+        if (te > wallT + Math.max(.3, wallT * .15)) return;
+        te = Math.min(te, wallT);
+      }
+      if (te <= maxD + .4) recs.push({ gi: sm.gi, sm, te, wallT });
+    });
+    furnComponents(recs, samp.gw).forEach(comp => {
+      if (comp.length < 2) return;
+      const tes = comp.map(r => r.te);
+      const tm = robustMedian(tes);
+      const mad = median(tes.map(v => Math.abs(v - tm)));
+      const tol = Math.max(.3, 2.5 * mad);
+      const ps = [];
+      comp.forEach(r => { if (r.wallT > 0) ps.push(r.wallT - r.te); });
+      const pm = ps.length >= comp.length * .5 ? median(ps) : -1;
+      /* коробка под углом к стене: её ближняя точка — угол, глубина растёт
+         вдоль объекта. Признак — расхождение медиан глубины двух половин по
+         азимуту. Тогда НЕ тянем объём (правило ×1.3 сдвигало бы грань) и
+         не сплющиваем: допуск выбросов уже растянут MAD-ом такого объекта */
+      const azs = comp.map(r => Math.atan2(r.sm.dir.x, r.sm.dir.z));
+      const am = median(azs.slice());
+      const left = [], right = [];
+      comp.forEach((r, j) => (azs[j] < am ? left : right).push(r.te));
+      const lm = left.length ? median(left.slice()) : 0;
+      const rm = right.length ? median(right.slice()) : 0;
+      const angled = Math.abs(lm - rm) > .35;
+      comp.forEach(r => {
+        let te = Math.abs(r.te - tm) > tol ? tm : r.te;
+        if (!angled && r.wallT > 0 && pm > .04 && pm < .8)
+          te = r.wallT - clamp((r.wallT - te) * 1.3, .02, Math.min(pm * 2, r.wallT - .25));
+        if (te < .25) te = .25;
+        let fy = r.sm.dir.y * te;
+        if (fy < floorY - .6) fy = floorY; else if (fy > y1 + .6) fy = y1;
+        fpos.push(r.sm.dir.x * te, fy, r.sm.dir.z * te);
+        fcol.push(r.sm.r, r.sm.g, r.sm.b);
+      });
+    });
+  });
+  if (fpos.length >= 10) {
+    const fused = fusePoints(fpos, fcol, .05, true);
+    const planes = extractPlanes(fused.pos, 8, .06);
+    const alive = new Uint8Array(fused.pos.length / 3).fill(1);
+    planes.forEach(pl => {
+      pl.idx.forEach(q => { alive[q] = 0; });
+      const mesh = buildPlaneMesh(fused.pos, fused.col, pl, .08);
+      if (mesh) group.add(mesh);
+    });
+    const rp = [], rc = [];
+    for (let q = 0; q < alive.length; q++) if (alive[q]) {
+      rp.push(fused.pos[3 * q], fused.pos[3 * q + 1], fused.pos[3 * q + 2]);
+      rc.push(fused.col[3 * q], fused.col[3 * q + 1], fused.col[3 * q + 2]);
+    }
+    if (rp.length >= 10) {
+      const fgeo = new THREE.BufferGeometry;
+      fgeo.setAttribute("position", new THREE.Float32BufferAttribute(rp, 3));
+      fgeo.setAttribute("color", new THREE.Float32BufferAttribute(rc, 3));
+      group.add(new THREE.Points(fgeo, new THREE.PointsMaterial({ size: .06, vertexColors: true, sizeAttenuation: true })));
+    }
+  }
+  const grid = new THREE.GridHelper(2 * maxD, 12, 65433, 672819);
+  grid.position.y = floorY + .01;
+  group.add(grid);
+  scene.add(group);
+  flyPos.set(0, 0, 0);
+}
+
+
+/* ---------- режим "Сфера" ---------- */
+function buildSphere() {
+  mode3dKind = "sphere";
+  $("dimPanel").hidden = true;
+  $("hint3d").textContent = "Веди пальцем — осмотреться";
+  updateModeButtons();
+  scene.fog = null;
+  if (group) { scene.remove(group); disposeGroup(group); }
+  group = new THREE.Group();
+  shots.forEach((s, i) => {
+    const aspect = s.feathered.height / s.feathered.width;
+    const w = 20 * Math.tan(30 * D2R), h = w * aspect;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ map: makeTexture(s.feathered), transparent: true, depthWrite: false }));
+    mesh.quaternion.copy(s.q);
+    mesh.position.copy(new THREE.Vector3(0, 0, -1).applyQuaternion(s.q).multiplyScalar(10));
+    mesh.renderOrder = i;
+    group.add(mesh);
+  });
+  const grid = new THREE.Mesh(new THREE.SphereGeometry(10.3, 24, 16),
+    new THREE.MeshBasicMaterial({ color: 3364266, wireframe: true, transparent: true, opacity: .1, depthWrite: false }));
+  group.add(grid);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(3, 32),
+    new THREE.MeshBasicMaterial({ color: 65433, wireframe: true, transparent: true, opacity: .3, depthWrite: false }));
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.y = -1.4;
+  group.add(floor);
+  scene.add(group);
+  flyPos.set(0, 0, 0);
+}
+
+
+/* ---------- движок 3D ---------- */
+const BUILDERS = { cloud: buildCloud, room: buildRoom, clean: buildClean, sphere: buildSphere };
+
+
+function rebuildIfNeeded() {
+  if (!mode3d) return;
+  BUILDERS[mode3dKind]();
+  if (!raf) raf = requestAnimationFrame(loop3d);
+}
+
+
+function build3d() {
+  if (shots.length < 3) { warnMsg.textContent = "Нужно минимум 3 кадра"; return; }
+  if (!renderer) {
+    renderer = new THREE.WebGLRenderer({ canvas: $("gl"), antialias: true });
+    scene = new THREE.Scene;
+    camera3 = new THREE.PerspectiveCamera(75, 1, .05, 200);
+  }
+  BUILDERS[mode3dKind]();
+  const f = forwardOf(shots[0].q);
+  pitch = Math.asin(clamp(f.y, -1, 1)) / D2R;
+  yaw = Math.atan2(-f.x, -f.z) / D2R;
+  gyro3d = false;
+  smoothQ.copy(shots[0].q);
+  $("btnGyro").textContent = "🌀 Гир: выкл";
+  mode3d = true;
+  autoMode = false;
+  $("btnAuto").classList.remove("on");
+  $("camScreen").hidden = true;
+  $("view3d").hidden = false;
+  onResize3d();
+  lastT = performance.now();
+  if (!raf) raf = requestAnimationFrame(loop3d);
+}
+
+
+function loop3d(t) {
+  const dt = Math.min(.05, (t - lastT) / 1e3);
+  lastT = t;
+  if (gyro3d) {
+    smoothQ.slerp(curQ, .25);
+    camera3.quaternion.copy(smoothQ);
+  } else camera3.quaternion.setFromEuler(new THREE.Euler(pitch * D2R, yaw * D2R, 0, "YXZ"));
+  if (mode3dKind === "cloud" || mode3dKind === "clean") {
+    if (joy.active && (joy.dx || joy.dy)) {
+      const f = forwardOf(camera3.quaternion);
+      f.y = 0;
+      if (f.lengthSq() > 1e-6) {
+        f.normalize();
+        const r = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 1, 0));
+        const jx = clamp(joy.dx / 45, -1, 1), jy = clamp(joy.dy / 45, -1, 1), sp = 1.8 * dt;
+        flyPos.addScaledVector(f, -jy * sp).addScaledVector(r, jx * sp);
+      }
+    }
+    flyPos.x = clamp(flyPos.x, boxMin().x + .25, boxMax().x - .25);
+    flyPos.z = clamp(flyPos.z, boxMin().z + .25, boxMax().z - .25);
+    flyPos.y = 0;
+    camera3.position.copy(flyPos);
+  } else camera3.position.set(0, 0, 0);
+  renderer.render(scene, camera3);
+  raf = requestAnimationFrame(loop3d);
+}
+
+
+function onResize3d() {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera3.aspect = w / h;
+  camera3.updateProjectionMatrix();
+}
+
+
+/* ---------- джойстик ---------- */
+function showJoy() {
+  const j = $("joy"), st = $("joyStick");
+  j.style.display = "block"; st.style.display = "block";
+  j.style.left = joy.cx - 55 + "px"; j.style.top = joy.cy - 55 + "px";
+  st.style.left = joy.cx + joy.dx - 24 + "px"; st.style.top = joy.cy + joy.dy - 24 + "px";
+}
+function hideJoy() {
+  joy.active = false; joy.id = null; joy.dx = 0; joy.dy = 0;
+  $("joy").style.display = "none"; $("joyStick").style.display = "none";
+}
+
+
+/* ---------- экспорт / импорт ---------- */
+$("btnExport").addEventListener("click", () => {
+  if (!shots.length) { warnMsg.textContent = "Нет кадров для сохранения"; return; }
+  const data = { v: 4, dims: roomDims, shots: shots.map(s => ({ q: s.q.toArray(), img: s.canvas.toDataURL("image/jpeg", .8) })) };
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "room-scan.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5e3);
+});
+
+
+async function importProject(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.dims) roomDims = { w: data.dims.w, l: data.dims.l, h: data.dims.h };
+    $("dimW").value = roomDims.w; $("dimL").value = roomDims.l; $("dimH").value = roomDims.h;
+    const loaded = await Promise.all(data.shots.map(it => new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => {
+        const c = document.createElement("canvas");
+        c.width = im.width; c.height = im.height;
+        c.getContext("2d").drawImage(im, 0, 0);
+        res({ canvas: c, q: new THREE.Quaternion().fromArray(it.q), feathered: null });
+      };
+      im.onerror = rej;
+      im.src = it.img;
+    })));
+    loaded.forEach(s => s.feathered = feather(s.canvas));
+    shots = loaded;
+    renderStrip();
+    warnMsg.textContent = "Загружено кадров: " + shots.length;
+  } catch (e) { warnMsg.textContent = "Файл не подошёл"; }
+}
+
+
+/* ---------- обработчики ---------- */
+$("btnRetry").addEventListener("click", startCamera);
+window.addEventListener("load", startCamera);
+$("btnCapture").addEventListener("click", capture);
+$("btnAuto").addEventListener("click", () => {
+  autoMode = !autoMode;
+  $("btnAuto").classList.toggle("on", autoMode);
+  if (!autoMode) guide.textContent = "";
+});
+$("btnBuild").addEventListener("click", build3d);
+$("btnCloud").addEventListener("click", () => { if (mode3d && mode3dKind !== "cloud") { mode3dKind = "cloud"; rebuildIfNeeded(); } });
+$("btnRoom").addEventListener("click", () => { if (mode3d && mode3dKind !== "room") { mode3dKind = "room"; rebuildIfNeeded(); } });
+$("btnSphere").addEventListener("click", () => { if (mode3d && mode3dKind !== "sphere") { mode3dKind = "sphere"; rebuildIfNeeded(); } });
+$("btnClean").addEventListener("click", async () => {
+  mode3dKind = "clean";
+  if (!mode3d) return;
+  if (!shots.every(s => s.segMask && s.depthMap) && !segBusy) {
+    segBusy = true;
+    warnMsg.textContent = "🤖 ИИ: мебель + глубина (первый раз скачает ~40 МБ)…";
+    try {
+      await ensureSegMasks((d, n) => warnMsg.textContent = "🤖 ИИ выделяет мебель: " + d + "/" + n + "…");
+      await ensureDepthMasks((d, n) => warnMsg.textContent = "🤖 ИИ считает глубину: " + d + "/" + n + "…");
+      warnMsg.textContent = "";
+    } catch (err) {
+      warnMsg.textContent = "⚠ ИИ не сработал (" + String(err.message || err).slice(0, 60) + ") — мебель по цвету";
+      setTimeout(() => warnMsg.textContent = "", 8e3);
+    }
+    segBusy = false;
+  }
+  rebuildIfNeeded();
+});
+$("btnBack").addEventListener("click", () => {
+  mode3d = false;
+  if (raf) { cancelAnimationFrame(raf); raf = null; }
+  hideJoy();
+  $("view3d").hidden = true;
+  $("camScreen").hidden = false;
+});
+$("btnGyro").addEventListener("click", () => {
+  if (typeof DeviceOrientationEvent !== "undefined" && DeviceOrientationEvent.requestPermission)
+    DeviceOrientationEvent.requestPermission().catch(() => {});
+  gyro3d = !gyro3d;
+  if (gyro3d) smoothQ.copy(curQ);
+  $("btnGyro").textContent = gyro3d ? "🌀 Гир: вкл" : "🌀 Гир: выкл";
+});
+window.addEventListener("resize", () => { if (mode3d) onResize3d(); });
+window.addEventListener("orientationchange", () => {
+  screenAngle = screen.orientation && screen.orientation.angle || window.orientation || 0;
+});
+window.addEventListener("deviceorientationabsolute", e => { absEvt = e; absT = Date.now(); });
+window.addEventListener("deviceorientation", e => { relEvt = e; relT = Date.now(); });
+
+
+setInterval(() => {
+  let e = null;
+  if (absEvt && absEvt.alpha != null && Date.now() - absT < 1500) e = absEvt;
+  else if (relEvt && relEvt.alpha != null) e = relEvt;
+  if (e) {
+    curQ = orientQuat(e.alpha, e.beta, e.gamma, screenAngle);
+    if (!haveOrient) smoothQ.copy(curQ);
+    haveOrient = true;
+  }
+  if (prevQ) angVel = .6 * angVel + .4 * (prevQ.angleTo(curQ) / D2R * 10);
+  prevQ = curQ.clone();
+  if (!mode3d) { updateHUD(); if (autoMode && haveOrient) autoTick(); }
+}, 100);
+
+
+const gl = $("gl");
+gl.addEventListener("pointerdown", e => {
+  if (mode3d && (mode3dKind === "cloud" || mode3dKind === "clean") &&
+      e.clientX < .4 * window.innerWidth && e.clientY > .5 * window.innerHeight) {
+    joy.active = true; joy.id = e.pointerId;
+    joy.cx = e.clientX; joy.cy = e.clientY; joy.dx = 0; joy.dy = 0;
+    showJoy();
+    return;
+  }
+  touchStart = { x: e.clientX, y: e.clientY };
+});
+gl.addEventListener("pointermove", e => {
+  if (joy.active && e.pointerId === joy.id) {
+    let dx = e.clientX - joy.cx, dy = e.clientY - joy.cy;
+    const len = Math.hypot(dx, dy);
+    if (len > 45) { dx = dx / len * 45; dy = dy / len * 45; }
+    joy.dx = dx; joy.dy = dy;
+    showJoy();
+    return;
+  }
+  if (!touchStart || gyro3d) return;
+  const dx = e.clientX - touchStart.x, dy = e.clientY - touchStart.y;
+  if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+    yaw += .25 * dx;
+    pitch = clamp(pitch + .25 * dy, -89, 89);
+    touchStart = { x: e.clientX, y: e.clientY };
+  }
+});
+window.addEventListener("pointerup", e => {
+  if (joy.active && e.pointerId === joy.id) hideJoy();
+  else touchStart = null;
+});
+
+
+["dimW", "dimL", "dimH"].forEach(id => {
+  $(id).addEventListener("change", () => {
+    const v = parseFloat($(id).value);
+    if (isNaN(v) || v < 1) { $(id).value = roomDims[id[3].toLowerCase()]; return; }
+    roomDims[id[3].toLowerCase()] = v;
+    if (mode3d) rebuildIfNeeded();
+  });
+});
+$("btnImport").addEventListener("click", () => $("fileInput").click());
+document.addEventListener("change", e => {
+  if (e.target.id === "fileInput" && e.target.files[0]) importProject(e.target.files[0]);
+  e.target.value = "";
+});
+</script>
+</body>
+</html>
