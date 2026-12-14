@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="mobile-web-app-capable" content="yes">
-<title>3D Сканер комнаты v5.7.2</title>
+<title>3D Сканер комнаты v5.7.3</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #eee; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
@@ -1468,7 +1468,8 @@ $("btnClean").addEventListener("click", async () => {
     segBusy = true;
     /* сообщения ИИ дублируем в hint3d — warnMsg виден только на экране камеры */
     const aiMsg = t => { warnMsg.textContent = t; $("hint3d").textContent = t; };
-    aiMsg("🤖 ИИ: мебель + глубина (первый раз скачает ~40 МБ)…");
+    aiMsg("🤖 ИИ: мебель + глубина (первый раз скачает ~40 МБ). Это НЕ зависание: на слабом телефоне может занять несколько минут…");
+    if (shots.length > 20) aiMsg("🤖 ИИ: кадров " + shots.length + " — обработка будет долгой. В следующий раз снимайте 10–15 кадров.");
     try {
       await ensureSegMasks((d, n) => aiMsg("🤖 ИИ выделяет мебель: " + d + "/" + n + "…"));
       await ensureDepthMasks((d, n) => aiMsg("🤖 ИИ считает глубину: " + d + "/" + n + "…"));
@@ -1479,6 +1480,9 @@ $("btnClean").addEventListener("click", async () => {
     }
     segBusy = false;
   }
+  /* даём браузеру отрисовать сообщение перед тяжёлой синхронной сборкой */
+  if (mode3d) $("hint3d").textContent = "⏳ строю сцену… (несколько секунд)";
+  await new Promise(r => setTimeout(r, 60));
   rebuildIfNeeded();
 });
 $("btnBack").addEventListener("click", () => {
