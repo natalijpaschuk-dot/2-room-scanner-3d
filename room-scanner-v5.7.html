@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="mobile-web-app-capable" content="yes">
-<title>3D Сканер комнаты v5.7.3</title>
+<title>3D Сканер комнаты v5.7.4</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #eee; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
@@ -636,16 +636,24 @@ async function getTF() {
       .then(tf => { tf.env.allowLocalModels = false; return tf; });
   return tfPromise;
 }
+async function makePipe(task, model) {
+  const tf = await getTF();
+  try {
+    return await tf.pipeline(task, model, { dtype: "q8" });
+  } catch (e1) {
+    /* huggingface.co бывает недоступен — запасное зеркало */
+    tf.env.remoteHost = "https://hf-mirror.com";
+    return await tf.pipeline(task, model, { dtype: "q8" });
+  }
+}
 async function getSegmenter() {
   if (segPipe) return segPipe;
-  const tf = await getTF();
-  segPipe = await tf.pipeline("semantic-segmentation", SEG_MODEL, { dtype: "q8" });
+  segPipe = await makePipe("semantic-segmentation", SEG_MODEL);
   return segPipe;
 }
 async function getDepther() {
   if (depthPipe) return depthPipe;
-  const tf = await getTF();
-  depthPipe = await tf.pipeline("depth-estimation", DEPTH_MODEL, { dtype: "q8" });
+  depthPipe = await makePipe("depth-estimation", DEPTH_MODEL);
   return depthPipe;
 }
 
@@ -920,6 +928,7 @@ function wallHitT(walls, dir) {
    пересобираем по безопасной логике v5.6 (без пары-якоря, офсета и уточнения
    поворота) и оставляем тот результат, где мебели больше. Плюс диагностика. */
 let cleanNoCull = false; /* аварийный режим: мебель без цензуры стеной */
+let aiErr = ""; /* последняя ошибка загрузки ИИ — для диагностики в 3D */
 function buildClean() {
   const a = buildCleanCore(false);
   let best = a, usedLegacy = false, noCull = false;
@@ -935,6 +944,8 @@ function buildClean() {
   }
   const aiOk = shots.filter(s => s.segMask && s.depthMap).length;
   let m = "🧮 кадров: " + shots.length + " (ИИ: " + aiOk + ") · мебель: " + Math.round(best.furn) + " пт" + (best.msg ? " · " + best.msg : "");
+  if (aiOk < shots.length && shots.length)
+    m += " · ⚠ ИИ не загрузился" + (aiErr ? ": " + aiErr : " — нужен интернет, модели ~40 МБ");
   if (noCull) m += " · (аварийный режим)";
   else if (usedLegacy) m += " · (безопасный режим)";
   if (shots.length < 8) m += " · ⚠️ мало кадров — обойдите комнату, 10+ кадров";
@@ -1209,9 +1220,14 @@ function buildCleanCore(legacy) {
         if (!sm.isFurn) return;
         const nrm = rotNormal(sm.face);
         const bulge = clamp(sm.diff / 765 * 1.2, .2, .7);
-        let fy = sm.dir.y * sm.t - nrm.y * bulge;
+        /* без ИИ sm.t — дистанция до РАСШИРЕННОЙ коробки: прижимаем к реальным
+           стенам, иначе точки лежат снаружи комнаты и невидимы */
+        let te = sm.t;
+        const wh = wallHitT(walls, sm.dir);
+        if (wh && te > wh.t) te = wh.t;
+        let fy = sm.dir.y * te - nrm.y * bulge;
         if (fy < floorY - .6) fy = floorY; else if (fy > y1 + .6) fy = y1;
-        fpos.push(sm.dir.x * sm.t - nrm.x * bulge, fy, sm.dir.z * sm.t - nrm.z * bulge);
+        fpos.push(sm.dir.x * te - nrm.x * bulge, fy, sm.dir.z * te - nrm.z * bulge);
         fcol.push(sm.r, sm.g, sm.b);
       });
       return;
@@ -1468,6 +1484,7 @@ $("btnClean").addEventListener("click", async () => {
     segBusy = true;
     /* сообщения ИИ дублируем в hint3d — warnMsg виден только на экране камеры */
     const aiMsg = t => { warnMsg.textContent = t; $("hint3d").textContent = t; };
+    aiErr = "";
     aiMsg("🤖 ИИ: мебель + глубина (первый раз скачает ~40 МБ). Это НЕ зависание: на слабом телефоне может занять несколько минут…");
     if (shots.length > 20) aiMsg("🤖 ИИ: кадров " + shots.length + " — обработка будет долгой. В следующий раз снимайте 10–15 кадров.");
     try {
@@ -1475,7 +1492,8 @@ $("btnClean").addEventListener("click", async () => {
       await ensureDepthMasks((d, n) => aiMsg("🤖 ИИ считает глубину: " + d + "/" + n + "…"));
       warnMsg.textContent = "";
     } catch (err) {
-      aiMsg("⚠ ИИ не сработал (" + String(err.message || err).slice(0, 60) + ") — мебель по цвету");
+      aiErr = String(err.message || err).slice(0, 70);
+      aiMsg("⚠ ИИ не сработал: " + aiErr + " — нужен интернет; страницу лучше открывать по HTTPS");
       setTimeout(() => warnMsg.textContent = "", 8e3);
     }
     segBusy = false;
