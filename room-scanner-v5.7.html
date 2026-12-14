@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="mobile-web-app-capable" content="yes">
-<title>3D Сканер комнаты v5.7.1</title>
+<title>3D Сканер комнаты v5.7.2</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #eee; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
@@ -919,17 +919,27 @@ function wallHitT(walls, dir) {
    полностью «выцензурилась» (тонкие/неидеальные данные съёмки) — автоматически
    пересобираем по безопасной логике v5.6 (без пары-якоря, офсета и уточнения
    поворота) и оставляем тот результат, где мебели больше. Плюс диагностика. */
+let cleanNoCull = false; /* аварийный режим: мебель без цензуры стеной */
 function buildClean() {
   const a = buildCleanCore(false);
-  let best = a, usedLegacy = false;
+  let best = a, usedLegacy = false, noCull = false;
   if (a.furn < 30 || (a.seen > 400 && a.furn < a.seen * .2)) {
     const b = buildCleanCore(true);
     if (b.furn > a.furn) { best = b; usedLegacy = true; }
   }
-  let m = "🧮 кадров: " + shots.length + " · мебель: " + Math.round(best.furn) + " пт" + (best.msg ? " · " + best.msg : "");
-  if (shots.length < 8) m += " · ⚠️ мало кадров — обойдите комнату по кругу, 10+ кадров с разных углов и высот";
-  if (usedLegacy) m += " · (безопасный режим)";
+  if (best.furn < 10 && best.seen > 100) {
+    cleanNoCull = true;
+    const c = buildCleanCore(true);
+    cleanNoCull = false;
+    if (c.furn > best.furn) { best = c; noCull = true; }
+  }
+  const aiOk = shots.filter(s => s.segMask && s.depthMap).length;
+  let m = "🧮 кадров: " + shots.length + " (ИИ: " + aiOk + ") · мебель: " + Math.round(best.furn) + " пт" + (best.msg ? " · " + best.msg : "");
+  if (noCull) m += " · (аварийный режим)";
+  else if (usedLegacy) m += " · (безопасный режим)";
+  if (shots.length < 8) m += " · ⚠️ мало кадров — обойдите комнату, 10+ кадров";
   warnMsg.textContent = m;
+  $("hint3d").textContent = m + " · 🖥 ходить слева"; /* видно в 3D */
   setTimeout(() => { warnMsg.textContent = ""; }, 9000);
 }
 
@@ -1217,7 +1227,7 @@ function buildCleanCore(legacy) {
         wallT = hit.t;
         /* мало кадров — цензуру мягче: соседний кадр не подстрахует */
         const sparse = shots.length < 6;
-        if (te > wallT + (sparse ? Math.max(.45, wallT * .22) : Math.max(.3, wallT * .15))) return;
+        if (!cleanNoCull && te > wallT + (sparse ? Math.max(.45, wallT * .22) : Math.max(.3, wallT * .15))) return;
         te = Math.min(te, wallT);
       }
       if (te <= maxD + .4) recs.push({ gi: sm.gi, sm, te, wallT });
@@ -1456,13 +1466,15 @@ $("btnClean").addEventListener("click", async () => {
   if (!mode3d) return;
   if (!shots.every(s => s.segMask && s.depthMap) && !segBusy) {
     segBusy = true;
-    warnMsg.textContent = "🤖 ИИ: мебель + глубина (первый раз скачает ~40 МБ)…";
+    /* сообщения ИИ дублируем в hint3d — warnMsg виден только на экране камеры */
+    const aiMsg = t => { warnMsg.textContent = t; $("hint3d").textContent = t; };
+    aiMsg("🤖 ИИ: мебель + глубина (первый раз скачает ~40 МБ)…");
     try {
-      await ensureSegMasks((d, n) => warnMsg.textContent = "🤖 ИИ выделяет мебель: " + d + "/" + n + "…");
-      await ensureDepthMasks((d, n) => warnMsg.textContent = "🤖 ИИ считает глубину: " + d + "/" + n + "…");
+      await ensureSegMasks((d, n) => aiMsg("🤖 ИИ выделяет мебель: " + d + "/" + n + "…"));
+      await ensureDepthMasks((d, n) => aiMsg("🤖 ИИ считает глубину: " + d + "/" + n + "…"));
       warnMsg.textContent = "";
     } catch (err) {
-      warnMsg.textContent = "⚠ ИИ не сработал (" + String(err.message || err).slice(0, 60) + ") — мебель по цвету";
+      aiMsg("⚠ ИИ не сработал (" + String(err.message || err).slice(0, 60) + ") — мебель по цвету");
       setTimeout(() => warnMsg.textContent = "", 8e3);
     }
     segBusy = false;
