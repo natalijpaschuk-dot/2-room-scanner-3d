@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="mobile-web-app-capable" content="yes">
-<title>3D Сканер комнаты v5.7</title>
+<title>3D Сканер комнаты v5.7.1</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #eee; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
@@ -770,6 +770,15 @@ function assignFaces() {
   assigned.forEach(a => { if (a >= 0) has[a]++; });
   return { assigned, has };
 }
+function rot4foldFromWallPts(pts) {
+  /* безопасный режим v5.6 — только 4-fold симметрия, без уточнения */
+  let sc = 0, ss = 0;
+  pts.forEach(wp => {
+    const phi = Math.atan2(wp.p.x, wp.p.z);
+    sc += Math.cos(4 * phi); ss += Math.sin(4 * phi);
+  });
+  return Math.hypot(sc, ss) < 1e-6 ? 0 : .25 * Math.atan2(ss, sc);
+}
 function rotFromWallPts(pts) {
   /* грубая оценка — 4-фолд симметрия азимутов */
   let sc = 0, ss = 0;
@@ -906,7 +915,26 @@ function wallHitT(walls, dir) {
 }
 
 
+/* Обёртка: строим сцену с новыми авто-поправками v5.7; если мебель почти
+   полностью «выцензурилась» (тонкие/неидеальные данные съёмки) — автоматически
+   пересобираем по безопасной логике v5.6 (без пары-якоря, офсета и уточнения
+   поворота) и оставляем тот результат, где мебели больше. Плюс диагностика. */
 function buildClean() {
+  const a = buildCleanCore(false);
+  let best = a, usedLegacy = false;
+  if (a.furn < 30 || (a.seen > 400 && a.furn < a.seen * .2)) {
+    const b = buildCleanCore(true);
+    if (b.furn > a.furn) { best = b; usedLegacy = true; }
+  }
+  let m = "🧮 кадров: " + shots.length + " · мебель: " + Math.round(best.furn) + " пт" + (best.msg ? " · " + best.msg : "");
+  if (shots.length < 8) m += " · ⚠️ мало кадров — обойдите комнату по кругу, 10+ кадров с разных углов и высот";
+  if (usedLegacy) m += " · (безопасный режим)";
+  warnMsg.textContent = m;
+  setTimeout(() => { warnMsg.textContent = ""; }, 9000);
+}
+
+
+function buildCleanCore(legacy) {
   mode3dKind = "clean";
   $("dimPanel").hidden = false;
   $("hint3d").textContent = "Стены + мебель: плоскости (ИИ) и точки · 🕹 слева — ходить";
@@ -940,6 +968,7 @@ function buildClean() {
     return [new THREE.Vector3(a.x * 1.6, a.y, a.z * 1.6),
       new THREE.Vector3(b.x * 1.6, b.y + .6, b.z * 1.6)];
   };
+  let cleanMsg = "";
   let [cmin, cmax] = wideBox();
   let samps = shots.map(s => sampleShotPixels(s, cmin, cmax, wallCols));
   /* калибровка — по ОБЫЧНОЙ коробке: она сравнивает глубину ИИ с введёнными
@@ -965,7 +994,7 @@ function buildClean() {
          пол/потолок неотличима от "камера выше" (моно-неоднозначность масштаба).
          Телефон держат в руках — высота камеры правдоподобна до ~1.75 м;
          если оценка выше — считаем виноватыми введённые размеры (авто-масштаб) */
-      if (hEst > 1 && hEst < 1.75 && Math.abs(hEst - 1.4) > .06) {
+      if (!legacy && hEst > 1 && hEst < 1.75 && Math.abs(hEst - 1.4) > .06) {
         const kP = kFm * hEst / 1.4;
         const medBox = robustMedian(calibs.filter(k => k > 0));
         if (!(medBox > 0) || Math.abs(medBox - kP) < Math.abs(medBox - kFm)) {
@@ -981,7 +1010,8 @@ function buildClean() {
   const fixCalibOffset = () => {
     const valid = [];
     calibs.forEach((k, i) => { if (k > 0) valid.push(i); });
-    if (valid.length < 3) return;
+    /* <5 валидных кадров — статистика ненадёжна, офсет не трогаем */
+    if (valid.length < 5) return;
     const madOf = arr => {
       const m = median(arr.slice());
       return median(arr.map(v => Math.abs(v - m)));
@@ -1017,7 +1047,7 @@ function buildClean() {
     }
   };
   let anch = computeAnchor();
-  fixCalibOffset();
+  if (!legacy) fixCalibOffset();
   /* авто-масштаб: сравниваем метрический якорь пол/потолок с калибровкой
      по введённой коробке — расхождение = введённые размеры неточны */
   let sFac = 1;
@@ -1036,12 +1066,10 @@ function buildClean() {
     [cmin, cmax] = wideBox();
     samps = shots.map(s => sampleShotPixels(s, cmin, cmax, wallCols));
     calibs = shots.map(s => calibrateDepth(sampleShotPixels(s, boxMin(), boxMax(), null)));
-    fixCalibOffset();
-    warnMsg.textContent = "📐 Масштаб комнаты уточнён: ×" + sFac.toFixed(2) + (anch.paired ? " · камера на " + anch.h.toFixed(2) + " м" : "");
-    setTimeout(() => { warnMsg.textContent = ""; }, 6000);
+    if (!legacy) fixCalibOffset();
+    cleanMsg = "📐 Масштаб комнаты уточнён: ×" + sFac.toFixed(2) + (anch.paired ? " · камера на " + anch.h.toFixed(2) + " м" : "");
   } else if (anch.paired) {
-    warnMsg.textContent = "📐 Камера на " + anch.h.toFixed(2) + " м";
-    setTimeout(() => { warnMsg.textContent = ""; }, 6000);
+    cleanMsg = "📐 Камера на " + anch.h.toFixed(2) + " м";
   }
 
 
@@ -1083,7 +1111,7 @@ function buildClean() {
         wallPts.push({ p: new THREE.Vector3(sm.dir.x * te, sm.dir.y * te, sm.dir.z * te), dir: sm.dir });
     });
   });
-  roomRot = wallPts.length >= 50 ? rotFromWallPts(wallPts) : 0;
+  roomRot = wallPts.length >= 50 ? (legacy ? rot4foldFromWallPts(wallPts) : rotFromWallPts(wallPts)) : 0;
 
 
   /* детекция плоскостей стен (расстояние до каждой из 4 стен) */
@@ -1162,6 +1190,7 @@ function buildClean() {
   /* точки мебели: глубина ИИ + объектная обработка (связные компоненты):
      1) выбросы внутри объекта (ТВ-экран и т.п.) заменяются медианой объекта;
      2) выпуклость от стены растягивается ×1.3 — ИИ сжимает объём мебели */
+  const furnSeen = samps.reduce((n, sa) => n + sa.reduce((m, sm) => m + (sm.isFurn ? 1 : 0), 0), 0);
   const fpos = [], fcol = [];
   samps.forEach((samp, i) => {
     const k = calibs[i];
@@ -1186,7 +1215,9 @@ function buildClean() {
       const hit = wallHitT(walls, sm.dir);
       if (hit) {
         wallT = hit.t;
-        if (te > wallT + Math.max(.3, wallT * .15)) return;
+        /* мало кадров — цензуру мягче: соседний кадр не подстрахует */
+        const sparse = shots.length < 6;
+        if (te > wallT + (sparse ? Math.max(.45, wallT * .22) : Math.max(.3, wallT * .15))) return;
         te = Math.min(te, wallT);
       }
       if (te <= maxD + .4) recs.push({ gi: sm.gi, sm, te, wallT });
@@ -1249,6 +1280,7 @@ function buildClean() {
   group.add(grid);
   scene.add(group);
   flyPos.set(0, 0, 0);
+  return { furn: fpos.length / 3, seen: furnSeen, msg: cleanMsg };
 }
 
 
