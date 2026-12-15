@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="mobile-web-app-capable" content="yes">
-<title>3D Сканер комнаты v5.7.4</title>
+<title>3D Сканер комнаты v5.8</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; color: #eee; overflow: hidden; font-family: system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
@@ -927,6 +927,100 @@ function wallHitT(walls, dir) {
    полностью «выцензурилась» (тонкие/неидеальные данные съёмки) — автоматически
    пересобираем по безопасной логике v5.6 (без пары-якоря, офсета и уточнения
    поворота) и оставляем тот результат, где мебели больше. Плюс диагностика. */
+/* ---------- v5.8: объёмная мебель — кластеры точек -> 3D-коробки ----------
+   Плоские грани выглядели «клочками 2D». Кластеризуем слитые точки мебели по
+   воксельной связности, каждый кластер превращаем в ОРИЕНТИРОВАННЫЙ ПО СТЕНАМ
+   параллелепипед (оси — вдоль стен, поворот roomRot), прижатый к полу. */
+function fitFurnBoxes(pos, col, floorY, roomRot) {
+  const n = pos.length / 3;
+  if (n < 60) return [];
+  const cr = Math.cos(roomRot), sr = Math.sin(roomRot);
+  /* координаты в системе комнаты (оси вдоль стен) */
+  const rx = new Float32Array(n), ry = new Float32Array(n), rz = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = pos[3 * i], z = pos[3 * i + 2];
+    rx[i] = cr * x - sr * z; rz[i] = sr * x + cr * z; ry[i] = pos[3 * i + 1];
+  }
+  /* воксельная связность (26 соседей). Точки у самого пола (>9 см не поднимаются)
+     в кластеризации не участвуют: прижатые к полу края разных предметов сшивают
+     всё в один лист — проверено на симуляторе (один бокс на всю комнату). */
+  const cutLo = floorY + .09;
+  const used = new Uint8Array(n);
+  const cell = .16, cellOf = new Map();
+  for (let i = 0; i < n; i++) {
+    if (ry[i] < cutLo) continue;
+    used[i] = 1;
+    const k = Math.floor(rx[i] / cell) + "." + Math.floor(ry[i] / cell) + "." + Math.floor(rz[i] / cell);
+    let arr = cellOf.get(k); if (!arr) { arr = []; cellOf.set(k, arr); }
+    arr.push(i);
+  }
+  const clusters = [], seenC = new Set();
+  for (const k of cellOf.keys()) {
+    if (seenC.has(k)) continue;
+    const stack = [k], members = [];
+    seenC.add(k);
+    while (stack.length) {
+      const ck2 = stack.pop(), cur = cellOf.get(ck2);
+      for (const i of cur) members.push(i);
+      const pp = ck2.split("."), ci = +pp[0], cj = +pp[1], ckk = +pp[2];
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        const nk = (ci + dx) + "." + (cj + dy) + "." + (ckk + dz);
+        if (cellOf.has(nk) && !seenC.has(nk)) { seenC.add(nk); stack.push(nk); }
+      }
+    }
+    clusters.push(members);
+  }
+  /* слипшиеся предметы (стоят вплотную) режем по самым большим разрывам вдоль осей */
+  const q = (arr, p) => { const a = arr.slice().sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.floor(a.length * p))]; };
+  const splitCluster = (members, depth) => {
+    if (depth > 3 || members.length < 80) return [members];
+    let best = null;
+    for (let ax = 0; ax < 3; ax++) {
+      const coord = i => ax === 0 ? rx[i] : ax === 1 ? ry[i] : rz[i];
+      const srt = members.slice().sort((a, b) => coord(a) - coord(b));
+      let gi = -1, gv = 0;
+      for (let j = 1; j < srt.length; j++) {
+        const g = coord(srt[j]) - coord(srt[j - 1]);
+        if (g > gv) { gv = g; gi = j; }
+      }
+      if (gv > .45 && gi >= 40 && srt.length - gi >= 40 && (!best || gv > best.gv))
+        best = { gv, a: srt.slice(0, gi), b: srt.slice(gi) };
+    }
+    if (!best) return [members];
+    return splitCluster(best.a, depth + 1).concat(splitCluster(best.b, depth + 1));
+  };
+  const clusters2 = [];
+  clusters.forEach(m => { if (m.length >= 40) clusters2.push(...splitCluster(m, 0)); });
+  const out = [];
+  for (const members of clusters2) {
+    if (members.length < 40 || members.length > n) continue;
+    const ax = members.map(i => rx[i]), ay = members.map(i => ry[i]), az = members.map(i => rz[i]);
+    const ex = q(ax, .97) - q(ax, .03), ey = q(ay, .97) - q(ay, .03), ez = q(az, .97) - q(az, .03);
+    if (ex < .08 || ex > 3.4 || ez < .08 || ez > 3.4 || ey < .05 || ey > 3) continue;
+    const cx = (q(ax, .03) + q(ax, .97)) / 2, cz = (q(az, .03) + q(az, .97)) / 2;
+    let cy = (q(ay, .03) + q(ay, .97)) / 2;
+    let eyF = ey;
+    /* предмет стоит на полу — прижимаем низ коробки к полу */
+    const minY = q(ay, .02);
+    if (minY - floorY > -.06 && minY - floorY < .5) { eyF = Math.max(ey, (q(ay, .97) - floorY)); cy = floorY + eyF / 2; }
+    let r = 0, g = 0, b = 0;
+    members.forEach(i => { r += col[3 * i]; g += col[3 * i + 1]; b += col[3 * i + 2]; });
+    r /= members.length; g /= members.length; b /= members.length;
+    /* приполуденные точки (не участвовавшие в кластеризации) внутри footprint
+       коробки тоже глотаем — иначе у пола остаются плоские лоскуты */
+    const idx = members.slice();
+    const mx = .14, top = cy + eyF / 2 + .1;
+    for (let i = 0; i < n; i++) {
+      if (used[i]) continue;
+      if (Math.abs(rx[i] - cx) <= ex / 2 + mx && Math.abs(rz[i] - cz) <= ez / 2 + mx && ry[i] > floorY - .05 && ry[i] <= top) idx.push(i);
+    }
+    /* обратно в мировые координаты */
+    const wx = cr * cx + sr * cz, wz = -sr * cx + cr * cz;
+    out.push({ c: [wx, cy, wz], ext: [ex, eyF, ez], col: ((r * 255) << 16) | ((g * 255) << 8) | (b * 255), idx });
+  }
+  return out;
+}
+
 let cleanNoCull = false; /* аварийный режим: мебель без цензуры стеной */
 let aiErr = ""; /* последняя ошибка загрузки ИИ — для диагностики в 3D */
 function buildClean() {
@@ -1282,22 +1376,38 @@ function buildCleanCore(legacy) {
   });
   if (fpos.length >= 10) {
     const fused = fusePoints(fpos, fcol, .05, true);
-    const planes = extractPlanes(fused.pos, 8, .06);
-    const alive = new Uint8Array(fused.pos.length / 3).fill(1);
-    planes.forEach(pl => {
-      pl.idx.forEach(q => { alive[q] = 0; });
-      const mesh = buildPlaneMesh(fused.pos, fused.col, pl, .08);
-      if (mesh) group.add(mesh);
+    /* v5.8: объёмные коробки по кластерам */
+    const boxes = fitFurnBoxes(fused.pos, fused.col, floorY, roomRot);
+    const inBox = new Uint8Array(fused.pos.length / 3);
+    boxes.forEach(bx => {
+      bx.idx.forEach(i => { inBox[i] = 1; });
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(bx.ext[0], bx.ext[1], bx.ext[2]),
+        new THREE.MeshBasicMaterial({ color: bx.col }));
+      mesh.position.set(bx.c[0], bx.c[1], bx.c[2]);
+      mesh.rotation.y = roomRot;
+      group.add(mesh);
     });
     const rp = [], rc = [];
-    for (let q = 0; q < alive.length; q++) if (alive[q]) {
+    for (let q = 0; q < inBox.length; q++) if (!inBox[q]) {
       rp.push(fused.pos[3 * q], fused.pos[3 * q + 1], fused.pos[3 * q + 2]);
       rc.push(fused.col[3 * q], fused.col[3 * q + 1], fused.col[3 * q + 2]);
     }
-    if (rp.length >= 10) {
+    const planes = extractPlanes(rp, 8, .06);
+    const alive = new Uint8Array(rp.length / 3).fill(1);
+    planes.forEach(pl => {
+      pl.idx.forEach(q => { alive[q] = 0; });
+      const mesh = buildPlaneMesh(rp, rc, pl, .08);
+      if (mesh) group.add(mesh);
+    });
+    const fp2 = [], fc2 = [];
+    for (let q = 0; q < alive.length; q++) if (alive[q]) {
+      fp2.push(rp[3 * q], rp[3 * q + 1], rp[3 * q + 2]);
+      fc2.push(rc[3 * q], rc[3 * q + 1], rc[3 * q + 2]);
+    }
+    if (fp2.length >= 10) {
       const fgeo = new THREE.BufferGeometry;
-      fgeo.setAttribute("position", new THREE.Float32BufferAttribute(rp, 3));
-      fgeo.setAttribute("color", new THREE.Float32BufferAttribute(rc, 3));
+      fgeo.setAttribute("position", new THREE.Float32BufferAttribute(fp2, 3));
+      fgeo.setAttribute("color", new THREE.Float32BufferAttribute(fc2, 3));
       group.add(new THREE.Points(fgeo, new THREE.PointsMaterial({ size: .06, vertexColors: true, sizeAttenuation: true })));
     }
   }
