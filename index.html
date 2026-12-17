@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Объём комнаты 360° — стерео двумя проходами</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    background: #0b0e14; color: #e8ecf4;
+    display: flex; flex-direction: column; align-items: center;
+    overflow: hidden; user-select: none; touch-action: manipulation;
+  }
+  h1 { font-size: 17px; font-weight: 600; padding: 12px 16px 2px; text-align: center; }
+  .sub { font-size: 12.5px; color: #8a93a6; text-align: center; padding: 2px 20px 10px; line-height: 1.5; max-width: 520px; }
+  .screen { display: none; flex-direction: column; align-items: center; width: 100%; height: 100%; }
+  .screen.active { display: flex; }
+  .camwrap {
+    position: relative; width: 100%; max-width: 640px;
+    aspect-ratio: 4 / 3; max-height: 52vh; margin: 0 auto;
+    background: #000; border-radius: 14px; overflow: hidden; flex-shrink: 0;
+  }
+  video, canvas.view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .sidebadge {
+    position: absolute; top: 10px; right: 10px; padding: 5px 12px; border-radius: 8px;
+    font-size: 13px; font-weight: 700; background: rgba(0,0,0,.6);
+  }
+  .side-right { color: #ffd166; }
+  .side-left { color: #6ee7ff; }
+  .yawbadge {
+    position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,.55);
+    padding: 5px 10px; border-radius: 8px; font-size: 13px; font-variant-numeric: tabular-nums;
+  }
+  .crosshair {
+    position: absolute; left: 50%; top: 50%; width: 44px; height: 44px;
+    transform: translate(-50%, -50%); pointer-events: none; opacity: .5;
+  }
+  .crosshair::before, .crosshair::after { content: ""; position: absolute; background: #4fd1c5; }
+  .crosshair::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
+  .crosshair::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
+  .ring {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+    font-size: 12px; background: rgba(0,0,0,.55); padding: 4px 10px; border-radius: 8px;
+  }
+  .segbar { display: flex; gap: 2px; width: 100%; max-width: 460px; margin: 12px auto 0; padding: 0 16px; }
+  .seg { flex: 1; height: 7px; border-radius: 3px; background: #232a3a; }
+  .seg.done { background: #4fd1c5; }
+  .btnrow { display: flex; gap: 10px; margin: 14px 16px 0; flex-wrap: wrap; justify-content: center; }
+  button {
+    font: inherit; font-size: 14.5px; font-weight: 600;
+    background: #1c2434; color: #e8ecf4; border: 1px solid #2c3550;
+    padding: 11px 18px; border-radius: 12px; cursor: pointer;
+  }
+  button:active { transform: scale(.97); }
+  button.primary { background: #4fd1c5; border-color: #4fd1c5; color: #06231f; }
+  button.warn { background: #b45309; border-color: #b45309; color: #fff; }
+  button.danger { background: #3a1c24; border-color: #5c2c38; color: #ffb4c0; }
+  button:disabled { opacity: .35; pointer-events: none; }
+  .hint { font-size: 13px; color: #8a93a6; text-align: center; padding: 8px 20px; max-width: 500px; line-height: 1.5; }
+  .viewerbox { position: relative; width: 100%; max-width: 640px; flex: 1; min-height: 38vh; margin: 0 auto; }
+  canvas.view { border-radius: 14px; }
+  .angleslider { width: calc(100% - 32px); max-width: 480px; margin: 12px auto 2px; accent-color: #4fd1c5; }
+  .status { font-size: 12px; color: #8a93a6; padding: 6px 0 14px; text-align: center; max-width: 520px; }
+  .warn { color: #ffcc66; }
+  .stepnum {
+    width: 34px; height: 34px; border-radius: 50%; background: #1c2434; border: 1px solid #2c3550;
+    display: flex; align-items: center; justify-content: center; font-weight: 700; color: #4fd1c5;
+    margin: 4px auto 8px; font-size: 15px;
+  }
+</style>
+</head>
+<body>
+
+<h1>Объём комнаты 360°</h1>
+
+<section id="scr-start" class="screen active">
+  <div class="sub" style="margin-top:12px;">
+    Два прохода вокруг комнаты создают стерео-базис:
+    <b>проход 1</b> — камера <span style="color:#ffd166">справа</span> от оси вращения,
+    <b>проход 2</b> — <span style="color:#6ee7ff">слева</span>.
+    Разница между кадрами (параллакс) даёт ощущение глубины.
+    <br><br>
+    Совет: держите телефон на вытянутой руке и поворачивайтесь всем корпусом вокруг своей оси —
+    так камера описывает ровную окружность, а не дрожит на месте.
+  </div>
+  <div class="btnrow" style="margin-top:16px;">
+    <button class="primary" id="btn-start">Включить камеру</button>
+  </div>
+  <div class="status" id="start-status"></div>
+</section>
+
+<section id="scr-capture" class="screen">
+  <div class="stepnum" id="stepnum">1</div>
+  <div class="camwrap">
+    <video id="video" autoplay playsinline muted></video>
+    <div class="crosshair"></div>
+    <div class="sidebadge" id="sidebadge">КАМЕРА СПРАВА</div>
+    <div class="yawbadge" id="yawbadge">0°</div>
+    <div class="ring" id="ring">0 / 36 кадров</div>
+  </div>
+  <div class="segbar" id="segbar"></div>
+  <div class="hint" id="capthint"></div>
+  <div class="btnrow">
+    <button id="btn-recal">Стартовая точка = здесь</button>
+    <button class="primary" id="btn-next">Проход завершён →</button>
+  </div>
+  <div class="status" id="cap-status"></div>
+</section>
+
+<section id="scr-view" class="screen">
+  <div class="viewerbox"><canvas id="viewcanvas" class="view"></canvas></div>
+  <input type="range" class="angleslider" id="angleslider" min="0" max="359" value="0">
+  <div class="btnrow">
+    <button class="primary" id="btn-wiggle">3D (покачивание)</button>
+    <button id="btn-side">Обзор = наклон</button>
+    <button id="btn-export">Сохранить кадры</button>
+    <button class="danger" id="btn-restart">Заново</button>
+  </div>
+  <div class="status" id="view-status"></div>
+</section>
+
+<script>
+(function () {
+  "use strict";
+
+  var STEP = 10;
+  var N = 36;
+  var CAP_W = 960;
+  var WIGGLE_HZ = 6;
+
+  var sets = { right: new Array(N).fill(null), left: new Array(N).fill(null) };
+  var doneSets = 0;
+  var curSide = "right";
+  var capturing = false;
+
+  var unwrapped = 0;
+  var lastAlpha = null;
+  var zero = 0;
+  var nextTarget = 0;
+
+  var viewMode = "wiggle";
+  var wiggleOn = true;
+  var wiggleHi = false;
+  var lastWiggleTs = 0;
+  var gyroAvailable = false;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $("video");
+  var stream = null;
+
+  function showScreen(id) {
+    document.querySelectorAll(".screen").forEach(function (s) { s.classList.remove("active"); });
+    $(id).classList.add("active");
+  }
+
+  function normDelta(d) {
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    return d;
+  }
+
+  function relYaw() {
+    var r = normDelta(unwrapped - zero);
+    if (r < 0) r += 360;
+    return r;
+  }
+
+  function buildSegbar() {
+    var bar = $("segbar");
+    bar.innerHTML = "";
+    for (var i = 0; i < N; i++) {
+      var s = document.createElement("div");
+      s.className = "seg";
+      bar.appendChild(s);
+    }
+  }
+
+  function updateSegs() {
+    var segs = $("segbar").children;
+    var arr = sets[curSide];
+    var count = 0;
+    for (var i = 0; i < N; i++) {
+      var filled = arr[i] !== null;
+      segs[i].className = "seg" + (filled ? " done" : "");
+      if (filled) count++;
+    }
+    $("ring").textContent = count + " / " + N + " кадров";
+    $("btn-next").disabled = count < N * 0.75;
+  }
+
+  function beginPass(side) {
+    curSide = side;
+    capturing = true;
+    zero = unwrapped;
+    nextTarget = zero + STEP;
+    sets[side] = new Array(N).fill(null);
+    $("stepnum").textContent = side === "right" ? "1" : "2";
+    $("sidebadge").textContent = side === "right" ? "КАМЕРА СПРАВА" : "КАМЕРА СЛЕВА";
+    $("sidebadge").className = "sidebadge " + (side === "right" ? "side-right" : "side-left");
+    $("capthint").innerHTML = side === "right"
+      ? "Обойдите комнату на полный круг. Телефон в вытянутой руке, поворачивайтесь всем корпусом. Кадры снимутся сами каждые " + STEP + "°."
+      : "Теперь разверните телефон так, чтобы камера оказалась <b>слева</b> от оси (другой рукой или перевернув корпус), и снова обойдите комнату на 360° из той же точки пола.";
+    buildSegbar();
+    updateSegs();
+    $("yawbadge").textContent = "0°";
+  }
+
+  function onOrientation(e) {
+    if (e.alpha === null || e.alpha === undefined) return;
+    gyroAvailable = true;
+    var a = e.alpha;
+    if (lastAlpha !== null) unwrapped += normDelta(a - lastAlpha);
+    lastAlpha = a;
+
+    if (capturing && doneSets < 2) {
+      var rel = relYaw();
+      $("yawbadge").textContent = Math.round(rel) + "° / 360°";
+      while (normDelta(unwrapped - nextTarget) >= 0 && rel < 360) {
+        captureFrame(rel);
+        nextTarget += STEP;
+      }
+    }
+  }
+
+  function captureFrame(angle) {
+    if (!video.videoWidth) return;
+    var idx = Math.round(angle / STEP) % N;
+    if (sets[curSide][idx] !== null) return;
+    var c = document.createElement("canvas");
+    var scale = CAP_W / video.videoWidth;
+    c.width = CAP_W;
+    c.height = Math.round(video.videoHeight * scale);
+    c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+    var img = new Image();
+    img.src = c.toDataURL("image/jpeg", 0.87);
+    sets[curSide][idx] = img;
+    updateSegs();
+  }
+
+  function startCamera() {
+    return navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } },
+      audio: false
+    }).then(function (s) {
+      stream = s;
+      video.srcObject = s;
+      return video.play().catch(function () {});
+    });
+  }
+
+  function enableGyro() {
+    if (typeof DeviceOrientationEvent !== "undefined" &&
+        typeof DeviceOrientationEvent.requestPermission === "function") {
+      DeviceOrientationEvent.requestPermission().then(function (res) {
+        if (res === "granted") window.addEventListener("deviceorientation", onOrientation, true);
+      }).catch(function () {
+        $("cap-status").innerHTML = '<span class="warn">Датчики наклона недоступны — съёмка по таймеру.</span>';
+        startTimerCapture();
+      });
+    } else if (typeof DeviceOrientationEvent !== "undefined") {
+      window.addEventListener("deviceorientation", onOrientation, true);
+      setTimeout(function () {
+        if (!gyroAvailable) {
+          $("cap-status").innerHTML = '<span class="warn">Датчик поворота не отвечает — включаю съёмку по таймеру (кадр каждые 1.2 с).</span>';
+          startTimerCapture();
+        }
+      }, 1500);
+    } else {
+      startTimerCapture();
+    }
+  }
+
+  var timerCapture = null;
+  function startTimerCapture() {
+    var t = 0;
+    timerCapture = setInterval(function () {
+      if (!capturing || doneSets >= 2) { clearInterval(timerCapture); return; }
+      t += STEP;
+      if (t > 360) { clearInterval(timerCapture); return; }
+      captureFrame(t % 360);
+    }, 1200);
+  }
+
+  $("btn-start").addEventListener("click", function () {
+    $("start-status").textContent = "Включаю камеру…";
+    startCamera().then(function () {
+      enableGyro();
+      beginPass("right");
+      showScreen("scr-capture");
+      $("start-status").textContent = "";
+    }).catch(function (err) {
+      $("start-status").innerHTML = '<span class="warn">Камера недоступна: ' + err.message +
+        '. Откройте страницу по HTTPS и разрешите доступ к камере.</span>';
+    });
+  });
+
+  $("btn-recal").addEventListener("click", function () {
+    zero = unwrapped;
+    nextTarget = zero + STEP;
+    sets[curSide] = new Array(N).fill(null);
+    updateSegs();
+  });
+
+  $("btn-next").addEventListener("click", function () {
+    if (doneSets === 0) {
+      doneSets = 1;
+      capturing = false;
+      $("cap-status").textContent = "Проход 1 готов (" + filledCount("right") + " кадров). Теперь камера слева!";
+      setTimeout(function () {
+        $("cap-status").textContent = "";
+        beginPass("left");
+      }, 2500);
+    } else {
+      doneSets = 2;
+      capturing = false;
+      openViewer();
+    }
+  });
+
+  function filledCount(side) {
+    return sets[side].filter(function (f) { return f !== null; }).length;
+  }
+
+  function openViewer() {
+    showScreen("scr-view");
+    var vc = $("viewcanvas");
+    var first = null;
+    for (var i = 0; i < N; i++) {
+      if (sets.right[i]) { first = sets.right[i]; break; }
+    }
+    if (!first) first = sets.left.find(function (f) { return f !== null; });
+    if (!first) return;
+    vc.width = first.naturalWidth || CAP_W;
+    vc.height = first.naturalHeight || Math.round(CAP_W * 3 / 4);
+    wiggleOn = true;
+    viewMode = "wiggle";
+    $("view-status").textContent = filledCount("right") + " + " + filledCount("left") +
+      " кадров. Наклоняйте телефон, чтобы осмотреть комнату, 3D-покачивание включено.";
+    requestAnimationFrame(loop);
+  }
+
+  function idxFromYaw() {
+    if (gyroAvailable) {
+      return Math.round(relYaw() / STEP) % N;
+    }
+    return Math.round(parseFloat($("angleslider").value) / STEP) % N;
+  }
+
+  function drawPair(hi) {
+    var vc = $("viewcanvas");
+    var ctx = vc.getContext("2d");
+    var idx = idxFromYaw();
+    var a = sets.right[idx] || sets.left[idx];
+    var b = sets.left[idx] || sets.right[idx];
+    if (!a) return;
+    var top = hi ? b : a;
+    var bot = hi ? a : b;
+    ctx.drawImage(top, 0, 0, vc.width, vc.height);
+    if (bot && bot !== top) {
+      ctx.globalAlpha = 0.35;
+      ctx.drawImage(bot, 0, 0, vc.width, vc.height);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function loop(ts) {
+    if (document.getElementById("scr-view").classList.contains("active")) {
+      if (viewMode === "wiggle") {
+        if (ts - lastWiggleTs >= 1000 / WIGGLE_HZ) {
+          wiggleHi = !wiggleHi;
+          lastWiggleTs = ts;
+        }
+        drawPair(wiggleHi);
+      } else {
+        drawPair(false);
+      }
+      requestAnimationFrame(loop);
+    }
+  }
+
+  $("btn-wiggle").addEventListener("click", function () {
+    viewMode = "wiggle";
+    this.classList.add("primary");
+    $("btn-side").classList.remove("primary");
+  });
+
+  $("btn-side").addEventListener("click", function () {
+    viewMode = "side";
+    wiggleHi = false;
+    this.classList.add("primary");
+    $("btn-wiggle").classList.remove("primary");
+  });
+
+  $("angleslider").addEventListener("input", function () {
+    if (viewMode === "side" && !gyroAvailable) drawPair(false);
+  });
+
+  window.addEventListener("deviceorientation", function () {}, true);
+
+  $("btn-export").addEventListener("click", function () {
+    var i = 0;
+    var names = [];
+    ["right", "left"].forEach(function (side) {
+      for (var k = 0; k < N; k++) {
+        var f = sets[side][k];
+        if (f) names.push({ side: side, k: k });
+      }
+    });
+    function next() {
+      if (i >= names.length) {
+        $("view-status").textContent = "Сохранено " + names.length +
+          " кадров. Для 3D-модели загрузите их в COLMAP/Meshroom (фотограмметрия).";
+        return;
+      }
+      var item = names[i++];
+      var a = document.createElement("a");
+      a.href = sets[item.side][item.k].src;
+      a.download = item.side + "_" + (item.k * STEP) + "deg.jpg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(next, 350);
+    }
+    next();
+  });
+
+  $("btn-restart").addEventListener("click", function () {
+    doneSets = 0;
+    beginPass("right");
+    showScreen("scr-capture");
+  });
+
+  buildSegbar();
+})();
+</script>
+</body>
+</html>
