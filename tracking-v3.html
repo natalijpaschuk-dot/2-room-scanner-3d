@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Трекер позиции в комнате — v3.1 (маркер)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+  button { font-size: 16px; padding: 12px 20px; border-radius: 10px; border: none; background: #238636; color: white; font-weight: 600; }
+  button.secondary { background: #30363d; }
+  input { font-size: 16px; padding: 8px; border-radius: 8px; border: 1px solid #30363d; background: #161b22; color: #e6edf3; width: 90px; }
+  #home { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px 18px; text-align: center; overflow: auto; }
+  #home h1 { font-size: 21px; }
+  #home ol { text-align: left; max-width: 460px; line-height: 1.55; font-size: 14px; color: #c9d1d9; padding-left: 20px; }
+  #home a { color: #58a6ff; }
+  #err { color: #f85149; font-size: 14px; max-width: 460px; }
+  #markerView { display: none; position: fixed; inset: 0; background: white; z-index: 50; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
+  #markerView p { color: #111; font-size: 14px; text-align: center; max-width: 90%; }
+  #camView { display: none; position: fixed; inset: 0; background: black; }
+  #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #ovl { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #hud {
+    position: absolute; top: 0; left: 0; right: 0; padding: 10px 14px;
+    background: rgba(13,17,23,.8); font-size: 16px; line-height: 1.6; white-space: pre-line; pointer-events: none;
+  }
+  #hud b { color: #58a6ff; }
+  #camBar { position: absolute; bottom: 0; left: 0; right: 0; display: flex; gap: 8px; padding: 10px; background: rgba(13,17,23,.8); align-items: center; }
+  #camBar label { font-size: 13px; color: #c9d1d9; }
+  #camBar input { width: 64px; }
+  #camBar button { flex: 1; font-size: 14px; padding: 10px 2px; }
+  #lost { position: absolute; inset: 0; border: 6px solid #f85149; display: none; pointer-events: none; }
+  @media print {
+    body * { visibility: hidden; }
+    #markerView, #markerView * { visibility: visible; }
+    #markerView { display: flex !important; }
+    #markerView p, #markerView button { display: none !important; }
+    #markerCanvas { width: 95vw; height: 95vw; }
+  }
+</style>
+</head>
+<body>
+
+<div id="home">
+  <h1>Трекер позиции в комнате — v3.1</h1>
+  <ol>
+    <li>Нажмите «Показать маркер» и <b>распечатайте</b> его (или откройте на втором экране).</li>
+    <li>Приклейте маркер на стену или дверь в комнате.</li>
+    <li>Линейкой измерьте сторону <b>чёрного квадрата</b> и впишите её в поле ниже (в см).</li>
+    <li>Нажмите «Запустить слежение» и направьте камеру на маркер — телефон покажет своё положение с точностью до сантиметров.</li>
+    <li>Кнопка «Точка» сохраняет место (кровать, стол), экран показывает расстояние до ближайшей.</li>
+  </ol>
+  <label>Сторона чёрного квадрата, см: <input id="sideCm" type="number" value="15" min="3" max="60" step="0.5"></label>
+  <button id="startCam">Запустить слежение</button>
+  <button id="showMarker" class="secondary">Показать / распечатать маркер</button>
+  <button id="calBtn" class="secondary" style="display:none">Калибровка 1 м</button>
+  <div id="err"></div>
+  <p style="font-size:12px;color:#8b949e">Без ARCore — работает на любом Android. AR-режим v2: <a href="tracking-v2.1.html">tracking-v2.1.html</a></p>
+</div>
+
+<div id="markerView">
+  <canvas id="markerCanvas" width="600" height="600"></canvas>
+  <p>Распечатайте этот лист. Затем измерьте линейкой сторону ЧЁРНОГО квадрата и впишите значение в поле на главном экране. Белые поля вокруг квадрата не измеряются.</p>
+  <button id="printBtn">Печать</button>
+  <button id="closeMarker" class="secondary">Готово</button>
+</div>
+
+<div id="camView">
+  <video id="video" playsinline autoplay muted></video>
+  <canvas id="ovl"></canvas>
+  <div id="lost"></div>
+  <div id="hud">Запуск камеры…</div>
+  <div id="camBar">
+    <label>См: <input id="sideCm2" type="number" value="15" min="3" max="60" step="0.5"></label>
+    <button id="savePt">Точка</button>
+    <button id="calBtn2">Калибр.</button>
+    <button id="stopCam" class="secondary">Стоп</button>
+  </div>
+</div>
+
+<script type="module">
+// === CORE START ===
+const PATTERN = [
+  1, 0, 1, 0,
+  0, 1, 1, 0,
+  1, 1, 0, 1,
+  0, 0, 1, 0
+];
+const ROTATIONS = (() => {
+  const rs = [PATTERN];
+  for (let k = 1; k < 4; k++) {
+    const prev = rs[k - 1], next = new Array(16);
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) next[c * 4 + (3 - r)] = prev[r * 4 + c];
+    rs.push(next);
+  }
+  return rs;
+})();
+
+function toGray(data, w, h) {
+  const g = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    g[i] = (data[p] * 299 + data[p + 1] * 587 + data[p + 2] * 114) / 1000;
+  }
+  return g;
+}
+
+function adaptiveBin(g, w, h) {
+  const ii = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < w; x++) {
+      rowSum += g[y * w + x];
+      ii[(y + 1) * (w + 1) + x + 1] = ii[y * (w + 1) + x + 1] + rowSum;
+    }
+  }
+  const r = Math.max(7, (w / 24) | 0);
+  const bin = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(h - 1, y + r);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(w - 1, x + r);
+      const area = (y1 - y0 + 1) * (x1 - x0 + 1);
+      const s = ii[(y1 + 1) * (w + 1) + x1 + 1] - ii[y0 * (w + 1) + x1 + 1] - ii[(y1 + 1) * (w + 1) + x0] + ii[y0 * (w + 1) + x0];
+      bin[y * w + x] = g[y * w + x] < s / area - 10 ? 1 : 0;
+    }
+  }
+  return bin;
+}
+
+function findComponents(bin, w, h, minArea) {
+  const label = new Int32Array(w * h).fill(-1);
+  const comps = [];
+  const stack = new Int32Array(w * h);
+  for (let start = 0; start < w * h; start++) {
+    if (bin[start] !== 1 || label[start] !== -1) continue;
+    const id = comps.length;
+    let sp = 0;
+    stack[sp++] = start;
+    label[start] = id;
+    const px = [];
+    let minx = w, maxx = 0, miny = h, maxy = 0;
+    while (sp > 0) {
+      const i = stack[--sp];
+      px.push(i);
+      const x = i % w, y = (i / w) | 0;
+      if (x < minx) minx = x;
+      if (x > maxx) maxx = x;
+      if (y < miny) miny = y;
+      if (y > maxy) maxy = y;
+      if (x > 0 && bin[i - 1] === 1 && label[i - 1] === -1) { label[i - 1] = id; stack[sp++] = i - 1; }
+      if (x < w - 1 && bin[i + 1] === 1 && label[i + 1] === -1) { label[i + 1] = id; stack[sp++] = i + 1; }
+      if (y > 0 && bin[i - w] === 1 && label[i - w] === -1) { label[i - w] = id; stack[sp++] = i - w; }
+      if (y < h - 1 && bin[i + w] === 1 && label[i + w] === -1) { label[i + w] = id; stack[sp++] = i + w; }
+    }
+    if (px.length >= minArea) comps.push({ px, minx, maxx, miny, maxy, count: px.length });
+  }
+  return comps;
+}
+
+function hullOf(points) {
+  if (points.length < 4) return null;
+  const P = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [], upper = [];
+  for (const p of P) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  for (let i = P.length - 1; i >= 0; i--) {
+    const p = P[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function cornersFromHull(hull) {
+  const n = hull.length;
+  if (n < 4) return null;
+  let A = null, B = null, maxd = -1;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const dx = hull[i][0] - hull[j][0], dy = hull[i][1] - hull[j][1];
+      const d = dx * dx + dy * dy;
+      if (d > maxd) { maxd = d; A = hull[i]; B = hull[j]; }
+    }
+  }
+  const abx = B[0] - A[0], aby = B[1] - A[1];
+  let C = null, D = null, bc = 0, bd = 0;
+  for (const p of hull) {
+    const cr = abx * (p[1] - A[1]) - aby * (p[0] - A[0]);
+    if (cr > bc) { bc = cr; C = p; }
+    if (-cr > bd) { bd = -cr; D = p; }
+  }
+  if (!C || !D || bc < maxd * 0.1 || bd < maxd * 0.1) return null;
+  const pts = [A, C, B, D];
+  const gx = (A[0] + B[0] + C[0] + D[0]) / 4, gy = (A[1] + B[1] + C[1] + D[1]) / 4;
+  pts.sort((p, q) => Math.atan2(p[1] - gy, p[0] - gx) - Math.atan2(q[1] - gy, q[0] - gx));
+  let first = 0, best = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const s = pts[i][0] + pts[i][1];
+    if (s < best) { best = s; first = i; }
+  }
+  const ordered = [];
+  for (let i = 0; i < 4; i++) ordered.push(pts[(first + i) % 4]);
+  return ordered;
+}
+
+function fitLine(pts) {
+  let sx = 0, sy = 0;
+  for (const p of pts) { sx += p[0]; sy += p[1]; }
+  const n = pts.length, mx = sx / n, my = sy / n;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of pts) {
+    const dx = p[0] - mx, dy = p[1] - my;
+    sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+  }
+  const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  return { mx, my, dir: [Math.cos(theta), Math.sin(theta)] };
+}
+
+function lineIntersect(l1, l2) {
+  const den = l1.dir[0] * l2.dir[1] - l1.dir[1] * l2.dir[0];
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((l2.mx - l1.mx) * l2.dir[1] - (l2.my - l1.my) * l2.dir[0]) / den;
+  return [l1.mx + l1.dir[0] * t, l1.my + l1.dir[1] * t];
+}
+
+function sampleBilinear(gray, w, h, x, y) {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) return null;
+  const fx = x - x0, fy = y - y0;
+  const a = gray[y0 * w + x0], b = gray[y0 * w + x0 + 1];
+  const c = gray[(y0 + 1) * w + x0], d = gray[(y0 + 1) * w + x0 + 1];
+  return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy;
+}
+
+function refineCorners(gray, w, h, corners) {
+  let gx = 0, gy = 0;
+  for (const p of corners) { gx += p[0]; gy += p[1]; }
+  gx /= 4; gy /= 4;
+  const lines = [];
+  for (let e = 0; e < 4; e++) {
+    const P = corners[e], Q = corners[(e + 1) % 4];
+    const dx = Q[0] - P[0], dy = Q[1] - P[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 8) continue;
+    const ux = dx / len, uy = dy / len;
+    const mx = (P[0] + Q[0]) / 2 - gx, my = (P[1] + Q[1]) / 2 - gy;
+    let nx = uy, ny = -ux;
+    if (nx * mx + ny * my < 0) { nx = -nx; ny = -ny; }
+    const R = 8, N = 32, step = 2 * R / N;
+    const pts = [];
+    for (let s = 1; s <= 11; s++) {
+      const t = len * (s / 12);
+      const bx = P[0] + ux * t, by = P[1] + uy * t;
+      const g = [];
+      let ok = true;
+      for (let i = 0; i <= N; i++) {
+        const m = R - i * step;
+        const v = sampleBilinear(gray, w, h, bx + nx * m, by + ny * m);
+        if (v === null) { ok = false; break; }
+        g.push(v);
+      }
+      if (!ok) continue;
+      let lo = 255, hi = 0;
+      for (const v of g) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (hi - lo < 60) continue;
+      const mid = (lo + hi) / 2;
+      let found = -1;
+      for (let i = 0; i < N; i++) {
+        if (g[i] > mid && g[i + 1] <= mid) { found = i; break; }
+      }
+      if (found < 0) continue;
+      const denom = g[found] - g[found + 1];
+      const frac = denom > 1e-6 ? (g[found] - mid) / denom : 0.5;
+      const m0 = R - (found + frac) * step;
+      pts.push([bx + nx * m0, by + ny * m0]);
+    }
+    if (pts.length < 6) continue;
+    let fl = fitLine(pts);
+    const inl = pts.filter(p => {
+      const ex = p[0] - fl.mx, ey = p[1] - fl.my;
+      return Math.abs(ex * fl.dir[1] - ey * fl.dir[0]) < 1;
+    });
+    if (inl.length >= 6) fl = fitLine(inl);
+    lines.push({ e, mx: fl.mx, my: fl.my, dir: fl.dir });
+  }
+  if (lines.length < 3) return corners;
+  const out = [];
+  for (let e = 0; e < 4; e++) {
+    const l1 = lines.find(l => l.e === (e + 3) % 4);
+    const l2 = lines.find(l => l.e === e);
+    if (!l1 || !l2) { out.push(corners[e].slice()); continue; }
+    const p = lineIntersect(l1, l2);
+    if (!p) { out.push(corners[e].slice()); continue; }
+    const d = Math.hypot(p[0] - corners[e][0], p[1] - corners[e][1]);
+    out.push(d > 8 ? corners[e].slice() : p);
+  }
+  return out;
+}
+
+function gauss8(A, b) {
+  const M = A.map((row, i) => row.concat([b[i]]));
+  for (let col = 0; col < 8; col++) {
+    let piv = col;
+    for (let r = col + 1; r < 8; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+    if (Math.abs(M[piv][col]) < 1e-9) return null;
+    const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
+    for (let r = 0; r < 8; r++) {
+      if (r === col) continue;
+      const f = M[r][col] / M[col][col];
+      if (f === 0) continue;
+      for (let c = col; c <= 8; c++) M[r][c] -= f * M[col][c];
+    }
+  }
+  const x = new Array(8);
+  for (let i = 0; i < 8; i++) x[i] = M[i][8] / M[i][i];
+  return x;
+}
+
+function solveH(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const X = src[i][0], Y = src[i][1], u = dst[i][0], v = dst[i][1];
+    A.push([X, Y, 1, 0, 0, 0, -X * u, -Y * u]); b.push(u);
+    A.push([0, 0, 0, X, Y, 1, -X * v, -Y * v]); b.push(v);
+  }
+  const hh = gauss8(A, b);
+  if (!hh) return null;
+  return [hh[0], hh[1], hh[2], hh[3], hh[4], hh[5], hh[6], hh[7], 1];
+}
+
+function decomposePose(Hc, f, cx, cy) {
+  const col = (a, b, c) => [(a - cx * c) / f, (b - cy * c) / f, c];
+  const m1 = col(Hc[0], Hc[3], Hc[6]);
+  const m2 = col(Hc[1], Hc[4], Hc[7]);
+  const m3 = col(Hc[2], Hc[5], Hc[8]);
+  const n1 = Math.hypot(m1[0], m1[1], m1[2]), n2 = Math.hypot(m2[0], m2[1], m2[2]);
+  if (n1 < 1e-9 || n2 < 1e-9) return null;
+  let lam = 2 / (n1 + n2);
+  if (m3[2] < 0) lam = -lam;
+  let r1 = [lam * m1[0], lam * m1[1], lam * m1[2]];
+  let r2 = [lam * m2[0], lam * m2[1], lam * m2[2]];
+  const nr1 = Math.hypot(r1[0], r1[1], r1[2]) || 1;
+  r1 = [r1[0] / nr1, r1[1] / nr1, r1[2] / nr1];
+  const d12 = r1[0] * r2[0] + r1[1] * r2[1] + r1[2] * r2[2];
+  r2 = [r2[0] - d12 * r1[0], r2[1] - d12 * r1[1], r2[2] - d12 * r1[2]];
+  const nr2 = Math.hypot(r2[0], r2[1], r2[2]) || 1;
+  r2 = [r2[0] / nr2, r2[1] / nr2, r2[2] / nr2];
+  const r3 = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]];
+  const t = [lam * m3[0], lam * m3[1], lam * m3[2]];
+  if (t[2] <= 0) return null;
+  const cxm = t[0] * r1[0] + t[1] * r1[1] + t[2] * r1[2];
+  const cym = t[0] * r2[0] + t[1] * r2[1] + t[2] * r2[2];
+  const czm = t[0] * r3[0] + t[1] * r3[1] + t[2] * r3[2];
+  return { x: -cxm, y: -cym, z: -czm, res: Math.abs(Math.hypot(r1[0], r1[1], r1[2]) - 1) };
+}
+
+function projectCell(Hc, X, Y) {
+  const den = Hc[6] * X + Hc[7] * Y + Hc[8];
+  if (den <= 1e-9) return null;
+  return [(Hc[0] * X + Hc[1] * Y + Hc[2]) / den, (Hc[3] * X + Hc[4] * Y + Hc[5]) / den];
+}
+
+function sampleMarker(bin, w, h, Hc, S) {
+  const cells = [];
+  for (let i = 0; i < 6; i++) {
+    for (let j = 0; j < 6; j++) {
+      const X = (j + 0.5) / 6 * S, Y = (5 - i + 0.5) / 6 * S;
+      const cu = projectCell(Hc, X - S / 24, Y);
+      const cd = projectCell(Hc, X + S / 24, Y);
+      const cl = projectCell(Hc, X, Y - S / 24);
+      const cr = projectCell(Hc, X, Y + S / 24);
+      if (!cu || !cd || !cl || !cr) return null;
+      let black = 0;
+      for (const p of [cu, cd, cl, cr]) {
+        const u = Math.round(p[0]), v = Math.round(p[1]);
+        if (u < 0 || v < 0 || u >= w || v >= h) return null;
+        if (bin[v * w + u] === 1) black++;
+      }
+      cells.push(black >= 3);
+    }
+  }
+  let borderBlack = 0;
+  for (let i = 0; i < 6; i++) {
+    for (let j = 0; j < 6; j++) {
+      if (i === 0 || i === 5 || j === 0 || j === 5) {
+        if (cells[i * 6 + j]) borderBlack++;
+      }
+    }
+  }
+  if (borderBlack < 16) return null;
+  const bits = [];
+  for (let i = 1; i <= 4; i++) {
+    for (let j = 1; j <= 4; j++) bits.push(cells[i * 6 + j] ? 0 : 1);
+  }
+  let bestErr = 99, bestRot = 0;
+  for (let r = 0; r < 4; r++) {
+    let e = 0;
+    for (let k = 0; k < 16; k++) if (bits[k] !== ROTATIONS[r][k]) e++;
+    if (e < bestErr) { bestErr = e; bestRot = r; }
+  }
+  if (bestErr > 2) return null;
+  return { err: bestErr, rot: bestRot };
+}
+
+function expandCorners(corners, px) {
+  const gx = (corners[0][0] + corners[1][0] + corners[2][0] + corners[3][0]) / 4;
+  const gy = (corners[0][1] + corners[1][1] + corners[2][1] + corners[3][1]) / 4;
+  return corners.map(p => {
+    const dx = p[0] - gx, dy = p[1] - gy;
+    const len = Math.hypot(dx, dy) || 1;
+    return [p[0] + dx / len * px, p[1] + dy / len * px];
+  });
+}
+
+function refineHomography(Hc0, gray, w, h, corners, S, rot) {
+  const prj = (H, X, Y) => {
+    const den = H[6] * X + H[7] * Y + H[8];
+    return [(H[0] * X + H[1] * Y + H[2]) / den, (H[3] * X + H[4] * Y + H[5]) / den, den];
+  };
+  const cw = [[0, S], [S, S], [S, 0], [0, 0]];
+  const cellDefs = [];
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 4; c++) {
+      if (PATTERN[r * 4 + c] !== 0) continue;
+      cellDefs.push({ X: (c + 1.5) / 6 * S, Y: (4.5 - r) / 6 * S });
+    }
+  }
+  const collect = (Hcur) => {
+    const corr = [];
+    for (let i = 0; i < 4; i++) {
+      let px = cw[i][0], py = cw[i][1];
+      for (let n = 0; n < rot; n++) { const t = px; px = S - py; py = t; }
+      corr.push({ X: px, Y: py, u: corners[i][0], v: corners[i][1], wgt: 2 });
+    }
+    for (const cd of cellDefs) {
+      const X = cd.X, Y = cd.Y;
+      const p0 = prj(Hcur, X, Y);
+      const pa = prj(Hcur, X - S / 12, Y), pb = prj(Hcur, X + S / 12, Y);
+      const rad = Math.max(2, Math.min(24, 0.5 * Math.hypot(pb[0] - pa[0], pb[1] - pa[1])));
+      let sw = 0, su = 0, sv = 0;
+      for (let dy = -rad; dy <= rad; dy += 0.5) {
+        for (let dx = -rad; dx <= rad; dx += 0.5) {
+          const g = sampleBilinear(gray, w, h, p0[0] + dx, p0[1] + dy);
+          if (g === null) continue;
+          const wt = Math.max(0, 160 - g);
+          sw += wt; su += wt * (p0[0] + dx); sv += wt * (p0[1] + dy);
+        }
+      }
+      if (sw > 0) corr.push({ X, Y, u: su / sw, v: sv / sw, wgt: 2 });
+    }
+    return corr;
+  };
+  const T = [S, 0, S / 2, 0, S, S / 2, 0, 0, 1];
+  const Ti = [1 / S, 0, -0.5, 0, 1 / S, -0.5, 0, 0, 1];
+  const mul = (A, B) => {
+    const C = new Array(9);
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) {
+      C[i * 3 + j] = A[i * 3] * B[j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j];
+    }
+    return C;
+  };
+  const cost = (Hh, cc) => {
+    let s = 0;
+    for (const k of cc) {
+      const p = prj(Hh, k.X / S - 0.5, k.Y / S - 0.5);
+      s += k.wgt * ((k.u - p[0]) * (k.u - p[0]) + (k.v - p[1]) * (k.v - p[1]));
+    }
+    return s;
+  };
+  const gnRun = (corrIn, Hstart) => {
+    let H = Hstart, c0 = cost(Hstart, corrIn), lam = 1e-4;
+    for (let it = 0; it < 10; it++) {
+      const A = [], b = [];
+      for (let i = 0; i < 8; i++) { A.push(new Array(8).fill(0)); b.push(0); }
+      for (const k of corrIn) {
+        const Xc = k.X / S - 0.5, Yc = k.Y / S - 0.5;
+        const p = prj(H, Xc, Yc);
+        const den = p[2], n1 = H[0] * Xc + H[1] * Yc + H[2], n2 = H[3] * Xc + H[4] * Yc + H[5];
+        const w2 = k.wgt;
+        const ru = k.u - p[0], rv = k.v - p[1];
+        const Ju = [Xc / den, Yc / den, 1 / den, 0, 0, 0, -n1 * Xc / (den * den), -n1 * Yc / (den * den)];
+        const Jv = [0, 0, 0, Xc / den, Yc / den, 1 / den, -n2 * Xc / (den * den), -n2 * Yc / (den * den)];
+        for (let i = 0; i < 8; i++) {
+          b[i] += w2 * (Ju[i] * ru + Jv[i] * rv);
+          for (let j = 0; j < 8; j++) A[i][j] += w2 * (Ju[i] * Ju[j] + Jv[i] * Jv[j]);
+        }
+      }
+      let accepted = false;
+      for (let tries = 0; tries < 4 && !accepted; tries++) {
+        const Ad = A.map((row, i) => row.map((v, j) => j === i ? v * (1 + lam) : v));
+        const d = gauss8(Ad, b);
+        if (!d) break;
+        const Ht = H.slice();
+        for (let i = 0; i < 8; i++) Ht[i] += d[i];
+        const c1 = cost(Ht, corrIn);
+        if (c1 < c0) { H = Ht; c0 = c1; lam = Math.max(1e-8, lam * 0.3); accepted = true; }
+        else lam *= 6;
+      }
+      if (!accepted) break;
+    }
+    return H;
+  };
+  const corr1 = collect(Hc0);
+  let Hc = mul(gnRun(corr1, mul(Hc0, T)), Ti);
+  const corr2 = collect(Hc);
+  if (corr2.length === corr1.length) {
+    Hc = mul(gnRun(corr2, mul(Hc, T)), Ti);
+  }
+  return Hc;
+}
+
+function detectMarker(gray, bin, w, h, S, f) {
+  const comps = findComponents(bin, w, h, 80);
+  let best = null;
+  for (const comp of comps) {
+    const bw = comp.maxx - comp.minx + 1, bh = comp.maxy - comp.miny + 1;
+    if (bw < 10 || bh < 10 || bw > w * 0.98 || bh > h * 0.98) continue;
+    const fill = comp.count / (bw * bh);
+    if (fill < 0.15 || fill > 0.9) continue;
+    let pts = comp.px;
+    if (pts.length > 8000) {
+      const step = (pts.length / 8000) | 0;
+      const sub = [];
+      for (let i = 0; i < pts.length; i += step) sub.push(pts[i]);
+      pts = sub;
+    }
+    const hull = hullOf(pts.map(i => [i % w, (i / w) | 0]));
+    if (!hull) continue;
+    let corners = cornersFromHull(hull);
+    if (!corners) continue;
+    corners = refineCorners(gray, w, h, corners);
+    corners = refineCorners(gray, w, h, corners);
+    const srcBase = [[0, S], [S, S], [S, 0], [0, 0]];
+    const H0 = solveH(srcBase, corners);
+    if (!H0) continue;
+    const sm = sampleMarker(bin, w, h, H0, S);
+    if (!sm) continue;
+    let Hc = H0;
+    if (sm.rot > 0) {
+      const src = [];
+      for (let i = 0; i < 4; i++) src.push(srcBase[(i - sm.rot + 4) % 4]);
+      Hc = solveH(src, corners);
+      if (!Hc) continue;
+    }
+    const Hr = refineHomography(Hc, gray, w, h, corners, S, sm.rot);
+    const pose = decomposePose(Hr, f, w / 2, h / 2);
+    if (!pose) continue;
+    if (!best || sm.err < best.err) best = { corners, pose, err: sm.err };
+  }
+  return best;
+}
+// === CORE END ===
+
+const $ = id => document.getElementById(id);
+const LS_KEY = 'roomTrackerPointsV3';
+let points = [];
+try { points = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (e) { points = []; }
+
+const home = $('home'), camView = $('camView'), markerView = $('markerView');
+const video = $('video'), ovl = $('ovl'), hud = $('hud'), lost = $('lost'), errEl = $('err');
+const PROC_W = 640, PROC_H = 480, FOV_DEG = 65;
+
+let stream = null, running = false, timer = null;
+let procCanvas = document.createElement('canvas');
+procCanvas.width = PROC_W; procCanvas.height = PROC_H;
+let pctx = procCanvas.getContext('2d', { willReadFrequently: true });
+let octx = ovl.getContext('2d');
+let smooth = null, lostFrames = 0, calFactor = 1;
+try { calFactor = parseFloat(localStorage.getItem('roomTrackerCal')) || 1; } catch (e) {}
+
+function sideMeters() {
+  const v = parseFloat($('sideCm2').value) || 15;
+  return Math.max(0.03, Math.min(0.6, v / 100));
+}
+
+function drawMarkerArt() {
+  const c = $('markerCanvas'), ctx = c.getContext('2d');
+  const cell = c.width / 6;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.fillStyle = '#000';
+  for (let i = 0; i < 6; i++) {
+    for (let j = 0; j < 6; j++) {
+      let black = i === 0 || i === 5 || j === 0 || j === 5;
+      if (!black) black = PATTERN[(i - 1) * 4 + (j - 1)] === 0;
+      if (black) ctx.fillRect(j * cell, i * cell, cell, cell);
+    }
+  }
+}
+
+function drawOverlay(det) {
+  octx.clearRect(0, 0, ovl.width, ovl.height);
+  if (!det) return;
+  const sx = ovl.width / PROC_W, sy = ovl.height / PROC_H;
+  octx.strokeStyle = '#58a6ff';
+  octx.lineWidth = 3;
+  octx.beginPath();
+  det.corners.forEach((p, i) => {
+    const x = p[0] * sx, y = p[1] * sy;
+    if (i === 0) octx.moveTo(x, y); else octx.lineTo(x, y);
+  });
+  octx.closePath();
+  octx.stroke();
+  const mx = (det.corners[0][0] + det.corners[2][0]) / 2 * sx;
+  const my = (det.corners[0][1] + det.corners[2][1]) / 2 * sy;
+  octx.strokeStyle = '#3fb950';
+  octx.beginPath();
+  octx.moveTo(mx - 8, my); octx.lineTo(mx + 8, my);
+  octx.moveTo(mx, my - 8); octx.lineTo(mx, my + 8);
+  octx.stroke();
+}
+
+function nearestPoint(p) {
+  let best = null;
+  for (const pt of points) {
+    const d = Math.hypot(pt.x - p.x, pt.y - p.y, pt.z - p.z) * 100;
+    if (!best || d < best.d) best = { name: pt.name, d: Math.round(d) };
+  }
+  return best;
+}
+
+function processFrame() {
+  if (!running) return;
+  pctx.drawImage(video, 0, 0, PROC_W, PROC_H);
+  let img;
+  try { img = pctx.getImageData(0, 0, PROC_W, PROC_H); } catch (e) { return; }
+  const gray = toGray(img.data, PROC_W, PROC_H);
+  const bin = adaptiveBin(gray, PROC_W, PROC_H);
+  const f = (PROC_W / 2) / Math.tan(FOV_DEG * Math.PI / 360) * calFactor;
+  const det = detectMarker(gray, bin, PROC_W, PROC_H, sideMeters(), f);
+  drawOverlay(det);
+  if (det) {
+    lostFrames = 0;
+    lost.style.display = 'none';
+    const raw = det.pose;
+    smooth = smooth ? { x: smooth.x * 0.75 + raw.x * 0.25, y: smooth.y * 0.75 + raw.y * 0.25, z: smooth.z * 0.75 + raw.z * 0.25 } : raw;
+    const xr = smooth.x - sideMeters() / 2, yu = smooth.y - sideMeters() / 2;
+    const dist = Math.hypot(smooth.x, smooth.y, smooth.z);
+    const near = nearestPoint(smooth);
+    let text = 'Отслеживается: <b>' + (dist).toFixed(2) + ' м от маркера</b>';
+    text += '\nСмещение: ' + Math.round(xr * 100) + ' см вправо, ' + Math.round(yu * 100) + ' см выше маркера';
+    if (near) text += '\nБлижайшая точка: <b>' + near.name + '</b> — ' + near.d + ' см';
+    hud.innerHTML = text;
+  } else {
+    lostFrames++;
+    if (lostFrames > 4) {
+      lost.style.display = 'block';
+      hud.textContent = 'МАРКЕР НЕ ВИДЕН — направьте камеру на маркер';
+    }
+  }
+}
+
+async function startCam() {
+  errEl.textContent = '';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    errEl.textContent = 'Браузер не даёт доступ к камере. Откройте страницу в Chrome.';
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+  } catch (e) {
+    errEl.textContent = 'Камера недоступна: ' + e.message + '. Разрешите доступ к камере в Chrome.';
+    return;
+  }
+  video.srcObject = stream;
+  try { await video.play(); } catch (e) {}
+  home.style.display = 'none';
+  camView.style.display = 'block';
+  ovl.width = window.innerWidth;
+  ovl.height = window.innerHeight;
+  running = true;
+  lostFrames = 99;
+  smooth = null;
+  timer = setInterval(processFrame, 150);
+}
+
+function stopCam() {
+  running = false;
+  if (timer) clearInterval(timer);
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  camView.style.display = 'none';
+  home.style.display = 'flex';
+}
+
+$('startCam').addEventListener('click', startCam);
+$('stopCam').addEventListener('click', stopCam);
+$('showMarker').addEventListener('click', () => { drawMarkerArt(); markerView.style.display = 'flex'; });
+$('closeMarker').addEventListener('click', () => { markerView.style.display = 'none'; });
+$('printBtn').addEventListener('click', () => window.print());
+$('savePt').addEventListener('click', () => {
+  if (!smooth) { hud.textContent = 'Маркер не виден — точку не сохранить.'; return; }
+  const name = prompt('Название точки (например: Кровать):');
+  if (!name) return;
+  points = points.filter(p => p.name !== name);
+  points.push({ name, x: smooth.x, y: smooth.y, z: smooth.z });
+  localStorage.setItem(LS_KEY, JSON.stringify(points));
+});
+$('sideCm2').addEventListener('input', e => { $('sideCm').value = e.target.value; });
+$('sideCm').addEventListener('input', e => { $('sideCm2').value = e.target.value; });
+$('calBtn').addEventListener('click', doCalibration);
+$('calBtn2').addEventListener('click', doCalibration);
+
+function doCalibration() {
+  if (!smooth) { hud.textContent = 'Маркер не виден — встаньте на 1 м от маркера и попробуйте снова.'; return; }
+  const dist = Math.hypot(smooth.x, smooth.y, smooth.z);
+  if (dist < 0.5 || dist > 1.6) {
+    hud.textContent = 'Встаньте ровно на 1 метр от маркера (сейчас ' + dist.toFixed(2) + ' м) и повторите.';
+    return;
+  }
+  calFactor = calFactor * dist;
+  localStorage.setItem('roomTrackerCal', String(calFactor));
+  hud.textContent = 'Калибровка сохранена. Расстояния теперь точные.';
+}
+</script>
+</body>
+</html>
