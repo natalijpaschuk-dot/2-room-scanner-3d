@@ -32,8 +32,13 @@
     background: rgba(13,17,23,.8); font-size: 16px; line-height: 1.6; white-space: pre-line; pointer-events: none;
   }
   #hud b { color: #58a6ff; }
-  #camBar { position: absolute; bottom: 0; left: 0; right: 0; display: flex; gap: 8px; padding: 10px; background: rgba(13,17,23,.8); align-items: center; }
-  #camBar button { flex: 1; font-size: 14px; padding: 10px 2px; }
+  #camBar { position: absolute; bottom: 0; left: 0; right: 0; display: flex; gap: 5px; padding: 10px; background: rgba(13,17,23,.8); align-items: center; }
+  #camBar button { flex: 1; font-size: 12px; padding: 10px 2px; min-width: 0; }
+  #planC { position: absolute; top: 110px; left: 10px; right: 10px; height: 40%; display: none; background: rgba(13,17,23,.88); border: 1px solid #30363d; border-radius: 10px; }
+  #mapBox { max-width: 470px; width: 100%; text-align: left; font-size: 14px; background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  #mapList { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow: auto; }
+  #mapList div { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  #mapList button { font-size: 12px; padding: 4px 10px; background: #30363d; flex: none; }
   #lost { position: absolute; inset: 0; border: 6px solid #f85149; display: none; pointer-events: none; }
 </style>
 </head>
@@ -47,6 +52,7 @@
     <li>Наведите камеру так, чтобы <b>весь предмет был в кадре</b>, и нажмите «Выбрать углы».</li>
     <li>Тапните по очереди 4 угла предмета на экране.</li>
     <li>Ходите по комнате — телефон покажет, где вы находится относительно предмета.</li>
+    <li>Режим <b>«Мебель»</b>: якорный предмет держите в кадре, тапните пальцем по мебели → пройдите метр вбок → тапните по ней же ещё раз. Мебель встанет на <b>план комнаты</b> (кнопка «План»). Карта остаётся навсегда — потом достаточно один раз выбрать углы якоря, и вы сразу на плане.</li>
   </ol>
   <div id="sizes">
     <button class="secondary small" data-w="80" data-h="200">Дверь 80×200</button>
@@ -55,6 +61,11 @@
     <label>Высота, см: <input id="hCm" type="number" value="200" min="5" max="400" step="0.5"></label>
   </div>
   <button id="startCam">Запустить камеру</button>
+  <div id="mapBox">
+    <b>Карта комнаты</b> <span id="mapCount"></span>
+    <div id="mapList"></div>
+    <button id="clearMap" class="secondary small" style="flex:none">Очистить карту</button>
+  </div>
   <div id="err"></div>
 </div>
 
@@ -69,10 +80,13 @@
     <button id="cancelPick" class="secondary">Отмена</button>
   </div>
   <div id="lost"></div>
+  <canvas id="planC"></canvas>
   <div id="hud">Запуск камеры…</div>
   <div id="camBar">
     <button id="pickBtn">Выбрать углы</button>
+    <button id="furnBtn">Мебель</button>
     <button id="savePt">Точка</button>
+    <button id="planBtn">План</button>
     <button id="calBtn2">Калибр.</button>
     <button id="stopCam" class="secondary">Стоп</button>
   </div>
@@ -230,7 +244,7 @@ function decomposePose(Hc, f, cx, cy) {
   const cxm = t[0] * r1[0] + t[1] * r1[1] + t[2] * r1[2];
   const cym = t[0] * r2[0] + t[1] * r2[1] + t[2] * r2[2];
   const czm = t[0] * r3[0] + t[1] * r3[1] + t[2] * r3[2];
-  return { x: -cxm, y: -cym, z: -czm, res: Math.abs(Math.hypot(r1[0], r1[1], r1[2]) - 1) };
+  return { x: -cxm, y: -cym, z: -czm, res: Math.abs(Math.hypot(r1[0], r1[1], r1[2]) - 1), rot: [r1, r2, r3] };
 }
 
 function toGray(data, w, h) {
@@ -263,7 +277,41 @@ let mode = 'idle';
 let taps = [];
 let corners = null, prevCorners = null, prevArea = 0;
 let smooth = null, lostFrames = 0, calFactor = 1;
+let smoothLook = null, lastRot = null;
+let furnMode = null;
+let planOn = false;
 try { calFactor = parseFloat(localStorage.getItem('roomTrackerCal')) || 1; } catch (e) {}
+
+function cross3(a, b) { return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]; }
+function dot3(a, b) { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
+function norm3(v) { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0]/l, v[1]/l, v[2]/l]; }
+
+function screenToProc(clientX, clientY) {
+  const vw = video.videoWidth || PROC_W, vh = video.videoHeight || PROC_H;
+  const scale = Math.max(window.innerWidth / vw, window.innerHeight / vh);
+  const dispW = vw * scale, dispH = vh * scale;
+  const offX = (window.innerWidth - dispW) / 2, offY = (window.innerHeight - dispH) / 2;
+  const vx = (clientX - offX) / dispW * vw, vy = (clientY - offY) / dispH * vh;
+  return [vx / vw * PROC_W, vy / vh * PROC_H];
+}
+
+function dirFromPixel(px, py, rot) {
+  const f = focal();
+  const d = [(px - PROC_W / 2) / f, (py - PROC_H / 2) / f, 1];
+  return norm3([dot3(rot[0], d), dot3(rot[1], d), dot3(rot[2], d)]);
+}
+
+function rayIntersect(p1, d1, p2, d2) {
+  const n = cross3(d1, d2);
+  const nn = dot3(n, n);
+  if (nn < 1e-9) return null;
+  const w = [p2[0]-p1[0], p2[1]-p1[1], p2[2]-p1[2]];
+  const s1 = dot3(w, cross3(d2, n)) / nn;
+  const s2 = dot3(w, cross3(d1, n)) / nn;
+  const q1 = [p1[0]+d1[0]*s1, p1[1]+d1[1]*s1, p1[2]+d1[2]*s1];
+  const q2 = [p2[0]+d2[0]*s2, p2[1]+d2[1]*s2, p2[2]+d2[2]*s2];
+  return { p: [(q1[0]+q2[0])/2, (q1[1]+q2[1])/2, (q1[2]+q2[2])/2], gap: Math.hypot(q1[0]-q2[0], q1[1]-q2[1], q1[2]-q2[2]) };
+}
 
 function objSize() {
   const w = Math.max(0.05, Math.min(4, (parseFloat($('wCm').value) || 80) / 100));
@@ -396,6 +444,11 @@ function poseFrom(cornersList, w, h) {
 
 function drawOverlay(cs) {
   octx.clearRect(0, 0, ovl.width, ovl.height);
+  if (furnMode) {
+    octx.fillStyle = 'rgba(210,153,34,.9)';
+    octx.font = 'bold 15px system-ui';
+    octx.fillText(furnMode.rays.length === 0 ? 'ТАПНИ по мебели' : 'ТАПНИ ещё раз с нового места', 16, ovl.height - 90);
+  }
   if (!cs) return;
   const sx = ovl.width / PROC_W, sy = ovl.height / PROC_H;
   octx.strokeStyle = '#58a6ff';
@@ -489,6 +542,10 @@ function trackStep() {
     smooth = smooth
       ? { x: smooth.x * 0.75 + pose.x * 0.25, y: smooth.y * 0.75 + pose.y * 0.25, z: smooth.z * 0.75 + pose.z * 0.25 }
       : { x: pose.x, y: pose.y, z: pose.z };
+    smoothLook = smoothLook
+      ? norm3([smoothLook[0] * 0.75 + pose.rot[2][0] * 0.25, smoothLook[1] * 0.75 + pose.rot[2][1] * 0.25, smoothLook[2] * 0.75 + pose.rot[2][2] * 0.25])
+      : norm3(pose.rot[2]);
+    lastRot = pose.rot;
     const { w: ow } = objSize();
     const dist = Math.hypot(smooth.x, smooth.y, smooth.z);
     const near = nearestPoint(smooth);
@@ -496,6 +553,7 @@ function trackStep() {
     text += '\nСмещение: ' + Math.round(smooth.x * 100) + ' см от левого края, высота ' + Math.round(smooth.y * 100) + ' см от низа предмета';
     if (near) text += '\nБлижайшая точка: <b>' + near.name + '</b> — ' + near.d + ' см';
     hud.innerHTML = text;
+    if (planOn) drawPlan();
   } else {
     lostFrames++;
     if (lostFrames > 3) {
@@ -533,7 +591,17 @@ async function startCam() {
   ovl.height = window.innerHeight;
   mode = 'idle';
   corners = null;
-  hud.textContent = 'Наведите камеру на предмет так, чтобы он был виден целиком, и нажмите «Выбрать углы».';
+  let anchorNote = '';
+  try {
+    const anchor = JSON.parse(localStorage.getItem(ANCHOR_KEY) || 'null');
+    if (anchor) {
+      const { w, h } = objSize();
+      if (Math.abs(anchor.w - w) > 0.02 || Math.abs(anchor.h - h) > 0.02) {
+        anchorNote = '\nВнимание: карта строилась по предмету ' + Math.round(anchor.w * 100) + '×' + Math.round(anchor.h * 100) + ' см — задайте тот же размер, иначе план не совпадёт.';
+      }
+    }
+  } catch (e) {}
+  hud.textContent = 'Наведите камеру на предмет так, чтобы он был виден целиком, и нажмите «Выбрать углы».' + anchorNote;
 }
 
 function stopCam() {
@@ -556,6 +624,138 @@ $('pickBtn').addEventListener('click', enterPick);
 $('resetTaps').addEventListener('click', () => { taps = []; updatePickHint(); drawFreeze(); });
 $('cancelPick').addEventListener('click', () => exitPick(false));
 $('confirmTaps').addEventListener('click', () => exitPick(true));
+$('startCam').addEventListener('click', startCam);
+$('stopCam').addEventListener('click', stopCam);
+$('pickBtn').addEventListener('click', enterPick);
+$('resetTaps').addEventListener('click', () => { taps = []; updatePickHint(); drawFreeze(); });
+$('cancelPick').addEventListener('click', () => exitPick(false));
+$('confirmTaps').addEventListener('click', () => exitPick(true));
+
+function furnishHud() {
+  if (!furnMode) return;
+  if (furnMode.rays.length === 0) {
+    hud.innerHTML = 'Мебель «<b>' + furnMode.name + '</b>»: ТАПНИ по ней пальцем. Якорный предмет должен оставаться в кадре!';
+  } else {
+    hud.innerHTML = 'Луч 1 записан. Пройдите примерно метр в сторону (якорь и мебель видны) и ТАПНИ по той же мебели ещё раз. [Мебель] — отмена.';
+  }
+}
+
+function saveFurnRay(clientX, clientY) {
+  if (!smooth || !lastRot || lostFrames > 3) {
+    hud.textContent = 'Якорный предмет не отслеживается — тапать по мебели нельзя.';
+    return;
+  }
+  const proc = screenToProc(clientX, clientY);
+  const dir = dirFromPixel(proc[0], proc[1], lastRot);
+  if (furnMode.rays.length === 0) {
+    furnMode.rays.push({ p: [smooth.x, smooth.y, smooth.z], d: dir });
+    furnishHud();
+    return;
+  }
+  const r1 = furnMode.rays[0];
+  const move = Math.hypot(smooth.x - r1.p[0], smooth.y - r1.p[1], smooth.z - r1.p[2]);
+  const ang = Math.acos(Math.max(-1, Math.min(1, dot3(r1.d, dir)))) * 180 / Math.PI;
+  if (move < 0.3 || ang < 8) {
+    hud.innerHTML = 'Измерения слишком похожи (сдвиг ' + Math.round(move * 100) + ' см, угол ' + Math.round(ang) + '°).\nПройдите вбок хотя бы полметра и тапните под другим углом.';
+    return;
+  }
+  const res = rayIntersect(r1.p, r1.d, [smooth.x, smooth.y, smooth.z], dir);
+  if (!res || res.gap > 0.5) {
+    hud.textContent = 'Лучи не пересекаются — тапните оба раза точно в середину мебели и попробуйте ещё раз.';
+    furnMode.rays = [];
+    furnishHud();
+    return;
+  }
+  const pt = res.p;
+  points = points.filter(p => p.name !== furnMode.name);
+  points.push({ name: furnMode.name, x: pt[0], y: pt[1], z: pt[2] });
+  localStorage.setItem(LS_KEY, JSON.stringify(points));
+  if (!localStorage.getItem(ANCHOR_KEY)) {
+    localStorage.setItem(ANCHOR_KEY, JSON.stringify(objSize()));
+  }
+  hud.innerHTML = 'Мебель «<b>' + furnMode.name + '</b>» нанесена на карту (расхождение лучей ' + Math.round(res.gap * 100) + ' см).';
+  furnMode = null;
+  renderMapList();
+}
+
+ovl.addEventListener('click', e => {
+  if (furnMode) saveFurnRay(e.clientX, e.clientY);
+});
+
+$('furnBtn').addEventListener('click', () => {
+  if (furnMode) {
+    furnMode = null;
+    hud.textContent = 'Режим мебели отменён.';
+    return;
+  }
+  if (lostFrames > 3 || !smooth) {
+    hud.textContent = 'Сначала выберите углы якорного предмета, потом добавляйте мебель.';
+    return;
+  }
+  const name = prompt('Что сканируем? (например: Шкаф):');
+  if (!name) return;
+  furnMode = { name, rays: [] };
+  furnishHud();
+});
+
+$('planBtn').addEventListener('click', () => {
+  planOn = !planOn;
+  $('planC').style.display = planOn ? 'block' : 'none';
+  if (planOn) { drawPlan(); if (!smooth) hud.textContent = 'План комнаты. Сначала выберите углы предмета-якоря.'; }
+});
+
+function drawPlan() {
+  const c = $('planC');
+  const dpr = window.devicePixelRatio || 1;
+  const cw = c.clientWidth, ch = c.clientHeight;
+  if (!cw) return;
+  if (c.width !== cw * dpr) { c.width = cw * dpr; c.height = ch * dpr; }
+  const ctx = c.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cw, ch);
+  const { w: ow } = objSize();
+  let minX = -0.5, maxX = Math.max(ow + 0.5, 1), minZ = -0.3, maxZ = 1;
+  for (const pt of points) { minX = Math.min(minX, pt.x); maxX = Math.max(maxX, pt.x); minZ = Math.min(minZ, pt.z); maxZ = Math.max(maxZ, pt.z); }
+  if (smooth) { minX = Math.min(minX, smooth.x); maxX = Math.max(maxX, smooth.x); minZ = Math.min(minZ, smooth.z); maxZ = Math.max(maxZ, smooth.z); }
+  const spanX = Math.max(maxX - minX, 0.5), spanZ = Math.max(maxZ - minZ, 0.5);
+  const scale = Math.min(cw / (spanX * 1.15), ch / (spanZ * 1.15));
+  const px = x => (x - (minX + maxX) / 2) * scale + cw / 2;
+  const pz = z => (z - (minZ + maxZ) / 2) * scale + ch / 2;
+  ctx.strokeStyle = '#8b949e';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.moveTo(px(0), pz(0));
+  ctx.lineTo(px(ow), pz(0));
+  ctx.stroke();
+  ctx.fillStyle = '#8b949e';
+  ctx.font = '11px system-ui';
+  ctx.fillText('стена / ' + Math.round(ow * 100) + ' см', px(0), pz(0) - 6);
+  ctx.fillStyle = '#d29922';
+  for (const pt of points) {
+    ctx.beginPath();
+    ctx.arc(px(pt.x), pz(pt.z), 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillText(pt.name, px(pt.x) + 8, pz(pt.z) + 4);
+  }
+  if (smooth) {
+    ctx.fillStyle = '#58a6ff';
+    ctx.beginPath();
+    ctx.arc(px(smooth.x), pz(smooth.z), 6, 0, Math.PI * 2);
+    ctx.fill();
+    if (smoothLook) {
+      const l = norm3([smoothLook[0], 0, smoothLook[2]]);
+      ctx.strokeStyle = '#58a6ff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px(smooth.x), pz(smooth.z));
+      ctx.lineTo(px(smooth.x + l[0] * 0.5), pz(smooth.z + l[2] * 0.5));
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#58a6ff';
+    ctx.fillText('вы', px(smooth.x) + 8, pz(smooth.z) - 6);
+  }
+}
+
 $('savePt').addEventListener('click', () => {
   if (!smooth || lostFrames > 3) { hud.textContent = 'Предмет не отслеживается — точку не сохранить.'; return; }
   const name = prompt('Название точки (например: Кровать):');
@@ -564,13 +764,58 @@ $('savePt').addEventListener('click', () => {
   points.push({ name, x: smooth.x, y: smooth.y, z: smooth.z });
   localStorage.setItem(LS_KEY, JSON.stringify(points));
   hud.textContent = 'Точка «' + name + '» сохранена.';
+  renderMapList();
 });
 document.querySelectorAll('#sizes button').forEach(b => {
   b.addEventListener('click', () => {
     $('wCm').value = b.dataset.w;
     $('hCm').value = b.dataset.h;
+    renderMapList();
   });
 });
+
+const ANCHOR_KEY = 'roomTrackerAnchorV4';
+
+function renderMapList() {
+  const list = $('mapList');
+  $('mapCount').textContent = points.length ? '(' + points.length + ' шт.)' : '(пусто)';
+  list.innerHTML = '';
+  const anchor = (() => { try { return JSON.parse(localStorage.getItem(ANCHOR_KEY) || 'null'); } catch (e) { return null; } })();
+  if (anchor) {
+    const d = document.createElement('div');
+    d.style.color = '#8b949e';
+    d.textContent = 'Якорь: ' + Math.round(anchor.w * 100) + '×' + Math.round(anchor.h * 100) + ' см. Стройте карту и ищите позицию по одному и тому же предмету.';
+    list.appendChild(d);
+  }
+  for (const pt of points) {
+    const row = document.createElement('div');
+    const span = document.createElement('span');
+    span.textContent = pt.name + ' — ' + Math.round(pt.x * 100) + ' см от края, ' + Math.round(pt.z * 100) + ' см от предмета';
+    const del = document.createElement('button');
+    del.textContent = '✕';
+    del.addEventListener('click', () => {
+      points = points.filter(p => p !== pt);
+      localStorage.setItem(LS_KEY, JSON.stringify(points));
+      renderMapList();
+    });
+    row.appendChild(span);
+    row.appendChild(del);
+    list.appendChild(row);
+  }
+}
+renderMapList();
+
+$('clearMap').addEventListener('click', () => {
+  if (!points.length || confirm('Удалить все точки карты?')) {
+    points = [];
+    localStorage.removeItem(LS_KEY);
+    localStorage.removeItem(ANCHOR_KEY);
+    renderMapList();
+  }
+});
+
+$('wCm').addEventListener('input', renderMapList);
+$('hCm').addEventListener('input', renderMapList);
 $('calBtn2').addEventListener('click', () => {
   if (!smooth || lostFrames > 3) { hud.textContent = 'Предмет не отслеживается. Встаньте на 1 м от плоскости предмета и попробуйте снова.'; return; }
   const dist = Math.hypot(smooth.x, smooth.y, smooth.z);
