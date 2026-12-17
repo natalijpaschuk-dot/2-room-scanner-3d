@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Трекер позиции в комнате — Honor 9X Lite</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+  #home {
+    height: 100%; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; padding: 24px; text-align: center;
+  }
+  h1 { font-size: 22px; }
+  p { font-size: 14px; color: #8b949e; max-width: 420px; line-height: 1.5; }
+  button {
+    font-size: 16px; padding: 12px 22px; border-radius: 10px; border: none;
+    background: #238636; color: white; font-weight: 600;
+  }
+  button.secondary { background: #30363d; }
+  button:disabled { opacity: .4; }
+  #support { font-size: 14px; padding: 8px 14px; border-radius: 8px; background: #161b22; }
+  #support.ok { color: #3fb950; }
+  #support.bad { color: #f85149; }
+  #overlay { display: none; }
+  #hud {
+    position: fixed; top: 0; left: 0; right: 0; padding: 10px 14px;
+    background: rgba(13,17,23,.78); font-size: 15px; line-height: 1.55;
+    pointer-events: none; white-space: pre-line;
+  }
+  #hud b { color: #58a6ff; }
+  #bar {
+    position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 8px;
+    padding: 12px; background: rgba(13,17,23,.78);
+  }
+  #bar button { flex: 1; font-size: 14px; padding: 12px 4px; }
+  #big {
+    position: fixed; inset: 0; background: transparent; border: none; flex: 1;
+  }
+  #fallback {
+    height: 100%; display: none; flex-direction: column; align-items: center;
+    gap: 12px; padding: 24px; text-align: center;
+  }
+  #map { border: 1px solid #30363d; border-radius: 8px; background: #161b22; }
+</style>
+</head>
+<body>
+
+<div id="home">
+  <h1>Трекер позиции в комнате — v2</h1>
+  <div id="support">Проверка поддержки AR…</div>
+  <p>Наведите камеру на пол, двигайте телефон медленно, пока не появится круг. Тапните по кругу — это точка отсчёта комнаты (ставьте её всегда в одно и то же место, например у дверного косяка). Дальше телефон отслеживается с AR-точностью, а все сохранённые точки комнаты снова совпадут с реальными.</p>
+  <button id="start">Запустить AR-режим</button>
+  <button id="startFallback" class="secondary" style="display:none">Примерный режим (датчики)</button>
+</div>
+
+<div id="fallback">
+  <h1>Примерный режим</h1>
+  <p id="fbStatus">Датчики не активны.</p>
+  <canvas id="map" width="280" height="280"></canvas>
+  <p id="fbPos">Нажмите «Старт», чтобы включить датчики. X/Y в сантиметрах от точки старта.</p>
+  <button id="fbStart">Старт</button>
+  <button id="fbReset" class="secondary">Сброс позиции</button>
+  <button id="fbBack" class="secondary">Назад</button>
+</div>
+
+<div id="overlay">
+  <div id="hud">Ожидание…</div>
+  <button id="big"></button>
+  <div id="bar">
+    <button id="btnOrigin">Точка отсчёта</button>
+    <button id="btnSave">Сохранить точку</button>
+    <button id="btnExit">Выход</button>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+const $ = id => document.getElementById(id);
+const LS_KEY = 'roomTrackerPoints';
+let points = [];
+try { points = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (e) { points = []; }
+
+const home = $('home'), overlay = $('overlay'), hud = $('hud'), supportEl = $('support');
+let session = null, renderer = null, refSpace = null, viewerSpace = null;
+let hitTestSource = null, reticle = null, hitPose = null;
+let originMatrix = null, originInv = new THREE.Matrix4();
+const tmp = new THREE.Matrix4(), viewerM = new THREE.Matrix4();
+
+let xrOk = false;
+if (navigator.xr) {
+  try { xrOk = await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { xrOk = false; }
+}
+if (xrOk) {
+  supportEl.textContent = 'AR поддерживается — будет точность уровня AR.';
+  supportEl.className = 'ok';
+} else {
+  supportEl.textContent = 'AR недоступен. Установите «Google Play Services for AR» из Play Маркета и откройте страницу в Chrome. Пока доступен только примерный режим.';
+  supportEl.className = 'bad';
+  $('startFallback').style.display = '';
+}
+
+$('start').addEventListener('click', startAR);
+$('startFallback').addEventListener('click', showFallback);
+$('btnOrigin').addEventListener('click', () => { originMatrix = hitPose ? hitPose.clone() : null; if (originMatrix) { originInv.copy(originMatrix).invert(); } });
+$('btnSave').addEventListener('click', savePoint);
+$('btnExit').addEventListener('click', endSession);
+
+async function startAR() {
+  try {
+    session = await navigator.xr.requestSession('immersive-ar', {
+      requiredFeatures: ['local-floor', 'hit-test'],
+      optionalFeatures: ['dom-overlay'],
+      domOverlay: { root: overlay }
+    });
+  } catch (e) {
+    supportEl.textContent = 'Не удалось запустить AR: ' + e.message;
+    return;
+  }
+  home.style.display = 'none';
+  overlay.style.display = 'block';
+
+  renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.xr.enabled = true;
+  renderer.domElement.style.cssText = 'position:fixed;inset:0;';
+  document.body.appendChild(renderer.domElement);
+
+  refSpace = await session.requestReferenceSpace('local-floor');
+  viewerSpace = await session.requestReferenceSpace('viewer');
+  try { hitTestSource = await session.requestHitTestSource({ space: viewerSpace }); } catch (e) { hitTestSource = null; }
+
+  reticle = new THREE.Mesh(
+    new THREE.RingGeometry(0.06, 0.075, 32),
+    new THREE.MeshBasicMaterial({ color: 0x58a6ff })
+  );
+  reticle.geometry.rotateX(-Math.PI / 2);
+  reticle.matrixAutoUpdate = false;
+  reticle.visible = false;
+  renderer.scene = new THREE.Scene();
+  renderer.scene.add(reticle);
+
+  renderer.xr.setReferenceSpaceType('local-floor');
+  await renderer.xr.setSession(session);
+
+  if (navigator.wakeLock) {
+    try { await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+
+  session.addEventListener('select', onSelect);
+  session.addEventListener('end', onSessionEnd);
+  renderer.setAnimationLoop(onFrame);
+  updateHud('Наведите камеру на пол и тапните по кругу,\nчтобы задать точку отсчёта.');
+}
+
+function onSelect() {
+  if (!originMatrix && hitPose) {
+    originMatrix = hitPose.clone();
+    originInv.copy(originMatrix).invert();
+    updateHud('Точка отсчёта задана. Двигайтесь по комнате.');
+  }
+}
+
+function savePoint() {
+  if (!originMatrix) { updateHud('Сначала задайте точку отсчёта.'); return; }
+  const name = prompt('Название точки (например: Кровать):');
+  if (!name) return;
+  points = points.filter(p => p.name !== name);
+  points.push({ name, pos: relativePos() });
+  localStorage.setItem(LS_KEY, JSON.stringify(points));
+}
+
+function relativePos() {
+  tmp.copy(originInv).multiply(viewerM);
+  const e = tmp.elements;
+  return { x: Math.round(e[12] * 100), y: Math.round(-e[14] * 100), up: Math.round(e[13] * 100) };
+}
+
+function nearestPoint() {
+  const p = relativePos();
+  let best = null;
+  for (const pt of points) {
+    const d = Math.hypot(pt.pos.x - p.x, pt.pos.y - p.y);
+    if (!best || d < best.d) best = { name: pt.name, d: Math.round(d) };
+  }
+  return best;
+}
+
+let lastHud = '';
+function updateHud(text) { lastHud = text; hud.textContent = text; }
+
+function onFrame(time, frame) {
+  if (!frame) return;
+  if (hitTestSource) {
+    const hits = frame.getHitTestResults(hitTestSource);
+    if (hits.length) {
+      const pose = hits[0].getPose(refSpace);
+      if (pose) {
+        hitPose = new THREE.Matrix4().fromArray(pose.transform.matrix);
+        reticle.visible = true;
+        reticle.matrix.copy(hitPose);
+      }
+    } else {
+      reticle.visible = false;
+      hitPose = null;
+    }
+  }
+  const vp = frame.getViewerPose(refSpace);
+  if (vp) viewerM.fromArray(vp.transform.matrix);
+
+  if (originMatrix && vp) {
+    const p = relativePos();
+    const near = nearestPoint();
+    let text = `Вы находитесь: <b>${p.x} см вправо, ${p.y} см вперёд, ${p.up} см вверх</b> от точки отсчёта`;
+    if (near) text += `\nБлижайшая точка: <b>${near.name}</b> — ${near.d} см`;
+    text += `\nТочек в комнате: ${points.length}`;
+    lastHud = text;
+  } else if (vp && !originMatrix) {
+    lastHud = reticle.visible
+      ? 'Круг виден — тапните по экрану, чтобы задать точку отсчёта.'
+      : 'Медленно водите телефон, сканируя пол…';
+  }
+  hud.innerHTML = lastHud;
+  renderer.render(renderer.scene, renderer.xr.getCamera());
+}
+
+async function endSession() {
+  if (session) { await session.end(); }
+}
+
+function onSessionEnd() {
+  renderer.setAnimationLoop(null);
+  if (renderer.domElement) renderer.domElement.remove();
+  renderer.dispose();
+  renderer = null; session = null; originMatrix = null; hitPose = null;
+  overlay.style.display = 'none';
+  home.style.display = 'flex';
+}
+
+$('fallback') && startFallbackInit();
+
+function startFallbackInit() {
+  $('fbStart').addEventListener('click', startSensors);
+  $('fbReset').addEventListener('click', () => { fb.x = 0; fb.y = 0; fb.steps = 0; fb.heading = null; drawMap(); $('fbPos').textContent = 'Позиция сброшена.'; });
+  $('fbBack').addEventListener('click', () => { $('fallback').style.display = 'none'; home.style.display = 'flex'; });
+}
+
+function showFallback() {
+  home.style.display = 'none';
+  $('fallback').style.display = 'flex';
+}
+
+const fb = { x: 0, y: 0, heading: null, steps: 0, lastMag: 0, lastStepT: 0, on: false };
+
+function startSensors() {
+  fb.on = true;
+  $('fbStatus').textContent = 'Датчики активны. Носите телефон ровно, шаги считаются автоматически.';
+  window.addEventListener('deviceorientationabsolute', onOrient, true);
+  window.addEventListener('deviceorientation', onOrient, true);
+  window.addEventListener('devicemotion', onMotion);
+}
+
+function onOrient(e) {
+  if (e.absolute && e.alpha != null) fb.heading = e.alpha;
+  else if (fb.heading == null && e.alpha != null) fb.heading = e.alpha;
+}
+
+function onMotion(e) {
+  if (!fb.on || e.accelerationIncludingGravity == null) return;
+  const a = e.accelerationIncludingGravity;
+  const mag = Math.hypot(a.x || 0, a.y || 0, a.z || 0);
+  const now = performance.now();
+  if (fb.lastMag > 0 && Math.abs(mag - fb.lastMag) > 12 && now - fb.lastStepT > 350) {
+    fb.steps++;
+    fb.lastStepT = now;
+    const step = 0.7;
+    const rad = (fb.heading || 0) * Math.PI / 180;
+    fb.x += Math.round(Math.sin(rad) * step * 100);
+    fb.y += Math.round(-Math.cos(rad) * step * 100);
+    $('fbPos').textContent = `Позиция: X ${fb.x} см, Y ${fb.y} см (шагов: ${fb.steps}). Точность примерная.`;
+    drawMap();
+  }
+  fb.lastMag = mag;
+}
+
+function drawMap() {
+  const c = $('map'), ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = '#30363d';
+  for (let i = 0; i <= c.width; i += 28) {
+    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, c.height); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(c.width, i); ctx.stroke();
+  }
+  const px = c.width / 2 + Math.max(-140, Math.min(140, fb.x)) / 2;
+  const py = c.height / 2 + Math.max(-140, Math.min(140, fb.y)) / 2;
+  ctx.fillStyle = '#58a6ff';
+  ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill();
+}
+</script>
+</body>
+</html>
