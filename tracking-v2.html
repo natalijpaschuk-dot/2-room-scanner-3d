@@ -47,7 +47,7 @@
 <body>
 
 <div id="home">
-  <h1>Трекер позиции в комнате — v2.3</h1>
+  <h1>Трекер позиции в комнате — v2.4</h1>
   <div id="support">Проверка поддержки AR…</div>
   <a id="arcoreLink" style="display:none; color:#58a6ff; font-weight:600" href="https://play.google.com/store/apps/details?id=com.google.ar.core">Установить «Google Play Services for AR» из Play Маркета</a>
   <p>Наведите камеру на пол, двигайте телефон медленно, пока не появится круг. Тапните по кругу — это точка отсчёта комнаты (ставьте её всегда в одно и то же место, например у дверного косяка). Дальше телефон отслеживается с AR-точностью, а все сохранённые точки комнаты снова совпадут с реальными.</p>
@@ -121,9 +121,9 @@ $('btnSave').addEventListener('click', savePoint);
 $('btnExit').addEventListener('click', endSession);
 
 const AR_CONFIGS = [
-  { name: 'стандартный', opts: { optionalFeatures: ['local-floor', 'hit-test', 'dom-overlay'], domOverlay: { root: overlay } } },
-  { name: 'без dom-overlay', opts: { optionalFeatures: ['local-floor', 'hit-test'] } },
-  { name: 'минимальный', opts: {} }
+  { name: 'минимальный', opts: {} },
+  { name: 'с полом и hit-test', opts: { optionalFeatures: ['local-floor', 'hit-test'] } },
+  { name: 'с оверлеем', opts: { optionalFeatures: ['local-floor', 'hit-test', 'dom-overlay'], domOverlay: { root: overlay } } }
 ];
 
 async function startAR() {
@@ -148,9 +148,11 @@ async function startAR() {
   home.style.display = 'none';
   if (domOverlayOk) overlay.style.display = 'block';
 
-  renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+  renderer = new THREE.WebGLRenderer({ alpha: true, antialias: false, powerPreference: 'low-power' });
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.xr.enabled = true;
+  renderer.xr.setFramebufferScaleFactor(0.7);
+  renderer.xr.setFoveation(1);
   renderer.domElement.style.cssText = 'position:fixed;inset:0;';
   document.body.appendChild(renderer.domElement);
 
