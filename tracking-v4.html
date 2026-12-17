@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Трекер позиции в комнате — v4 (без маркера)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; }
+  button { font-size: 16px; padding: 12px 20px; border-radius: 10px; border: none; background: #238636; color: white; font-weight: 600; }
+  button.secondary { background: #30363d; }
+  button.small { font-size: 14px; padding: 10px 8px; flex: 1; }
+  input { font-size: 16px; padding: 8px; border-radius: 8px; border: 1px solid #30363d; background: #161b22; color: #e6edf3; width: 80px; }
+  #home { height: 100%; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 24px 18px; text-align: center; overflow: auto; }
+  #home h1 { font-size: 21px; }
+  #home p, #home ol { text-align: left; max-width: 470px; line-height: 1.55; font-size: 14px; color: #c9d1d9; padding-left: 20px; }
+  #home p { text-align: center; }
+  #sizes { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  #err { color: #f85149; font-size: 14px; max-width: 470px; }
+  #camView { display: none; position: fixed; inset: 0; background: black; }
+  #video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #ovl { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #freeze { display: none; position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+  #pickBar { display: none; position: absolute; bottom: 0; left: 0; right: 0; display: flex; gap: 8px; padding: 10px; background: rgba(13,17,23,.85); }
+  #pickBar button { flex: 1; }
+  #pickHint {
+    position: absolute; top: 0; left: 0; right: 0; padding: 10px 14px;
+    background: rgba(13,17,23,.85); font-size: 15px; line-height: 1.5; pointer-events: none;
+  }
+  #hud {
+    position: absolute; top: 0; left: 0; right: 0; padding: 10px 14px;
+    background: rgba(13,17,23,.8); font-size: 16px; line-height: 1.6; white-space: pre-line; pointer-events: none;
+  }
+  #hud b { color: #58a6ff; }
+  #camBar { position: absolute; bottom: 0; left: 0; right: 0; display: flex; gap: 8px; padding: 10px; background: rgba(13,17,23,.8); align-items: center; }
+  #camBar button { flex: 1; font-size: 14px; padding: 10px 2px; }
+  #lost { position: absolute; inset: 0; border: 6px solid #f85149; display: none; pointer-events: none; }
+</style>
+</head>
+<body>
+
+<div id="home">
+  <h1>Трекер позиции — v4 (без маркера)</h1>
+  <p>Ничего печатать не нужно. Телефон «привязывается» к любому предмету с известными размерами.</p>
+  <ol>
+    <li>Измерьте рулеткой <b>ширину и высоту</b> предмета (дверь, окно, дверь шкафа, монитор). Или выберите готовый размер.</li>
+    <li>Наведите камеру так, чтобы <b>весь предмет был в кадре</b>, и нажмите «Выбрать углы».</li>
+    <li>Тапните по очереди 4 угла предмета на экране.</li>
+    <li>Ходите по комнате — телефон покажет, где вы находится относительно предмета.</li>
+  </ol>
+  <div id="sizes">
+    <button class="secondary small" data-w="80" data-h="200">Дверь 80×200</button>
+    <button class="secondary small" data-w="21" data-h="29.7">А4 21×29.7</button>
+    <label>Ширина, см: <input id="wCm" type="number" value="80" min="5" max="400" step="0.5"></label>
+    <label>Высота, см: <input id="hCm" type="number" value="200" min="5" max="400" step="0.5"></label>
+  </div>
+  <button id="startCam">Запустить камеру</button>
+  <div id="err"></div>
+</div>
+
+<div id="camView">
+  <video id="video" playsinline autoplay muted></video>
+  <canvas id="ovl"></canvas>
+  <canvas id="freeze"></canvas>
+  <div id="pickHint"></div>
+  <div id="pickBar">
+    <button id="resetTaps" class="secondary">Сначала</button>
+    <button id="confirmTaps">Начать слежение</button>
+    <button id="cancelPick" class="secondary">Отмена</button>
+  </div>
+  <div id="lost"></div>
+  <div id="hud">Запуск камеры…</div>
+  <div id="camBar">
+    <button id="pickBtn">Выбрать углы</button>
+    <button id="savePt">Точка</button>
+    <button id="calBtn2">Калибр.</button>
+    <button id="stopCam" class="secondary">Стоп</button>
+  </div>
+</div>
+
+<script>
+// === CORE START ===
+function sampleBilinear(gray, w, h, x, y) {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) return null;
+  const fx = x - x0, fy = y - y0;
+  const a = gray[y0 * w + x0], b = gray[y0 * w + x0 + 1];
+  const c = gray[(y0 + 1) * w + x0], d = gray[(y0 + 1) * w + x0 + 1];
+  return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy;
+}
+
+function fitLine(pts) {
+  let sx = 0, sy = 0;
+  for (const p of pts) { sx += p[0]; sy += p[1]; }
+  const n = pts.length, mx = sx / n, my = sy / n;
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of pts) {
+    const dx = p[0] - mx, dy = p[1] - my;
+    sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
+  }
+  const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  return { mx, my, dir: [Math.cos(theta), Math.sin(theta)] };
+}
+
+function lineIntersect(l1, l2) {
+  const den = l1.dir[0] * l2.dir[1] - l1.dir[1] * l2.dir[0];
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((l2.mx - l1.mx) * l2.dir[1] - (l2.my - l1.my) * l2.dir[0]) / den;
+  return [l1.mx + l1.dir[0] * t, l1.my + l1.dir[1] * t];
+}
+
+function refineCorners(gray, w, h, corners, R_IN, MAXJ) {
+  let gx = 0, gy = 0;
+  for (const p of corners) { gx += p[0]; gy += p[1]; }
+  gx /= 4; gy /= 4;
+  const lines = [];
+  for (let e = 0; e < 4; e++) {
+    const P = corners[e], Q = corners[(e + 1) % 4];
+    const dx = Q[0] - P[0], dy = Q[1] - P[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 8) continue;
+    const ux = dx / len, uy = dy / len;
+    const mx = (P[0] + Q[0]) / 2 - gx, my = (P[1] + Q[1]) / 2 - gy;
+    let nx = uy, ny = -ux;
+    if (nx * mx + ny * my < 0) { nx = -nx; ny = -ny; }
+    const R = R_IN || 8, N = 32, step = 2 * R / N;
+    const pts = [];
+    for (let s = 1; s <= 11; s++) {
+      const t = len * (s / 12);
+      const bx = P[0] + ux * t, by = P[1] + uy * t;
+      const g = [];
+      let ok = true;
+      for (let i = 0; i <= N; i++) {
+        const m = R - i * step;
+        const v = sampleBilinear(gray, w, h, bx + nx * m, by + ny * m);
+        if (v === null) { ok = false; break; }
+        g.push(v);
+      }
+      if (!ok) continue;
+      let lo = 255, hi = 0;
+      for (const v of g) { if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (hi - lo < 60) continue;
+      const mid = (lo + hi) / 2;
+      let found = -1;
+      for (let i = 0; i < N; i++) {
+        if (g[i] > mid && g[i + 1] <= mid) { found = i; break; }
+      }
+      if (found < 0) continue;
+      const denom = g[found] - g[found + 1];
+      const frac = denom > 1e-6 ? (g[found] - mid) / denom : 0.5;
+      const m0 = R - (found + frac) * step;
+      pts.push([bx + nx * m0, by + ny * m0]);
+    }
+    if (pts.length < 6) continue;
+    let fl = fitLine(pts);
+    const inl = pts.filter(p => {
+      const ex = p[0] - fl.mx, ey = p[1] - fl.my;
+      return Math.abs(ex * fl.dir[1] - ey * fl.dir[0]) < 1;
+    });
+    if (inl.length >= 6) fl = fitLine(inl);
+    lines.push({ e, mx: fl.mx, my: fl.my, dir: fl.dir });
+  }
+  if (lines.length < 3) return corners;
+  const out = [];
+  for (let e = 0; e < 4; e++) {
+    const l1 = lines.find(l => l.e === (e + 3) % 4);
+    const l2 = lines.find(l => l.e === e);
+    if (!l1 || !l2) { out.push(corners[e].slice()); continue; }
+    const p = lineIntersect(l1, l2);
+    if (!p) { out.push(corners[e].slice()); continue; }
+    const d = Math.hypot(p[0] - corners[e][0], p[1] - corners[e][1]);
+    const mj = MAXJ || 8;
+    if (d > mj) out.push([corners[e][0] + (p[0] - corners[e][0]) / d * mj, corners[e][1] + (p[1] - corners[e][1]) / d * mj]);
+    else out.push(p);
+  }
+  return out;
+}
+
+function gauss8(A, b) {
+  const M = A.map((row, i) => row.concat([b[i]]));
+  for (let col = 0; col < 8; col++) {
+    let piv = col;
+    for (let r = col + 1; r < 8; r++) if (Math.abs(M[r][col]) > Math.abs(M[piv][col])) piv = r;
+    if (Math.abs(M[piv][col]) < 1e-9) return null;
+    const tmp = M[col]; M[col] = M[piv]; M[piv] = tmp;
+    for (let r = 0; r < 8; r++) {
+      if (r === col) continue;
+      const f = M[r][col] / M[col][col];
+      if (f === 0) continue;
+      for (let c = col; c <= 8; c++) M[r][c] -= f * M[col][c];
+    }
+  }
+  const x = new Array(8);
+  for (let i = 0; i < 8; i++) x[i] = M[i][8] / M[i][i];
+  return x;
+}
+
+function solveH(src, dst) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const X = src[i][0], Y = src[i][1], u = dst[i][0], v = dst[i][1];
+    A.push([X, Y, 1, 0, 0, 0, -X * u, -Y * u]); b.push(u);
+    A.push([0, 0, 0, X, Y, 1, -X * v, -Y * v]); b.push(v);
+  }
+  const hh = gauss8(A, b);
+  if (!hh) return null;
+  return [hh[0], hh[1], hh[2], hh[3], hh[4], hh[5], hh[6], hh[7], 1];
+}
+
+function decomposePose(Hc, f, cx, cy) {
+  const col = (a, b, c) => [(a - cx * c) / f, (b - cy * c) / f, c];
+  const m1 = col(Hc[0], Hc[3], Hc[6]);
+  const m2 = col(Hc[1], Hc[4], Hc[7]);
+  const m3 = col(Hc[2], Hc[5], Hc[8]);
+  const n1 = Math.hypot(m1[0], m1[1], m1[2]), n2 = Math.hypot(m2[0], m2[1], m2[2]);
+  if (n1 < 1e-9 || n2 < 1e-9) return null;
+  let lam = 2 / (n1 + n2);
+  if (m3[2] < 0) lam = -lam;
+  let r1 = [lam * m1[0], lam * m1[1], lam * m1[2]];
+  let r2 = [lam * m2[0], lam * m2[1], lam * m2[2]];
+  const nr1 = Math.hypot(r1[0], r1[1], r1[2]) || 1;
+  r1 = [r1[0] / nr1, r1[1] / nr1, r1[2] / nr1];
+  const d12 = r1[0] * r2[0] + r1[1] * r2[1] + r1[2] * r2[2];
+  r2 = [r2[0] - d12 * r1[0], r2[1] - d12 * r1[1], r2[2] - d12 * r1[2]];
+  const nr2 = Math.hypot(r2[0], r2[1], r2[2]) || 1;
+  r2 = [r2[0] / nr2, r2[1] / nr2, r2[2] / nr2];
+  const r3 = [r1[1] * r2[2] - r1[2] * r2[1], r1[2] * r2[0] - r1[0] * r2[2], r1[0] * r2[1] - r1[1] * r2[0]];
+  const t = [lam * m3[0], lam * m3[1], lam * m3[2]];
+  if (t[2] <= 0) return null;
+  const cxm = t[0] * r1[0] + t[1] * r1[1] + t[2] * r1[2];
+  const cym = t[0] * r2[0] + t[1] * r2[1] + t[2] * r2[2];
+  const czm = t[0] * r3[0] + t[1] * r3[1] + t[2] * r3[2];
+  return { x: -cxm, y: -cym, z: -czm, res: Math.abs(Math.hypot(r1[0], r1[1], r1[2]) - 1) };
+}
+
+function toGray(data, w, h) {
+  const g = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < w * h; i++, p += 4) {
+    g[i] = (data[p] * 299 + data[p + 1] * 587 + data[p + 2] * 114) / 1000;
+  }
+  return g;
+}
+
+// === CORE END ===
+
+const $ = id => document.getElementById(id);
+const LS_KEY = 'roomTrackerPointsV4';
+let points = [];
+try { points = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (e) { points = []; }
+
+const home = $('home'), camView = $('camView');
+const video = $('video'), ovl = $('ovl'), freeze = $('freeze'), fctx = freeze.getContext('2d');
+const hud = $('hud'), lost = $('lost'), errEl = $('err'), pickHint = $('pickHint');
+const octx = ovl.getContext('2d');
+const PROC_W = 640, PROC_H = 480, FOV_DEG = 65;
+
+let stream = null, running = false, timer = null;
+let procCanvas = document.createElement('canvas');
+procCanvas.width = PROC_W; procCanvas.height = PROC_H;
+let pctx = procCanvas.getContext('2d', { willReadFrequently: true });
+
+let mode = 'idle';
+let taps = [];
+let corners = null, prevCorners = null, prevArea = 0;
+let smooth = null, lostFrames = 0, calFactor = 1;
+try { calFactor = parseFloat(localStorage.getItem('roomTrackerCal')) || 1; } catch (e) {}
+
+function objSize() {
+  const w = Math.max(0.05, Math.min(4, (parseFloat($('wCm').value) || 80) / 100));
+  const h = Math.max(0.05, Math.min(4, (parseFloat($('hCm').value) || 200) / 100));
+  return { w, h };
+}
+
+function focal() {
+  return (PROC_W / 2) / Math.tan(FOV_DEG * Math.PI / 360) * calFactor;
+}
+
+function quadArea(cs) {
+  let a = 0;
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    a += cs[i][0] * cs[j][1] - cs[j][0] * cs[i][1];
+  }
+  return Math.abs(a) / 2;
+}
+
+function sortTaps() {
+  const cx = (taps[0][0] + taps[1][0] + taps[2][0] + taps[3][0]) / 4;
+  const cy = (taps[0][1] + taps[1][1] + taps[2][1] + taps[3][1]) / 4;
+  const sorted = taps.slice().sort((a, b) =>
+    Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+  let first = 0;
+  for (let i = 1; i < 4; i++) {
+    if (sorted[i][0] + sorted[i][1] < sorted[first][0] + sorted[first][1]) first = i;
+  }
+  return [sorted[first], sorted[(first + 1) % 4], sorted[(first + 2) % 4], sorted[(first + 3) % 4]];
+}
+
+function drawFreeze() {
+  fctx.clearRect(0, 0, freeze.width, freeze.height);
+  fctx.drawImage(video, 0, 0, freeze.width, freeze.height);
+  const r = Math.max(8, freeze.width / 60);
+  taps.forEach((p, i) => {
+    fctx.strokeStyle = '#58a6ff';
+    fctx.lineWidth = 3;
+    fctx.beginPath();
+    fctx.arc(p[0], p[1], r, 0, Math.PI * 2);
+    fctx.stroke();
+    fctx.fillStyle = '#58a6ff';
+    fctx.font = 'bold 16px system-ui';
+    fctx.fillText(String(i + 1), p[0] + r, p[1] - r);
+  });
+  if (taps.length === 4) {
+    const cs = sortTaps();
+    fctx.strokeStyle = '#3fb950';
+    fctx.lineWidth = 3;
+    fctx.beginPath();
+    cs.forEach((p, i) => { if (i === 0) fctx.moveTo(p[0], p[1]); else fctx.lineTo(p[0], p[1]); });
+    fctx.closePath();
+    fctx.stroke();
+  }
+}
+
+function updatePickHint() {
+  let t;
+  if (taps.length === 0) t = 'Тапните по 1-му углу предмета (левый верхний)';
+  else if (taps.length < 4) t = 'Углы: ' + taps.length + '/4 — тапните следующий угол по часовой стрелке';
+  else t = 'Все 4 угла выбраны. Если контур совпал с предметом — «Начать слежение».';
+  pickHint.textContent = t;
+}
+
+function enterPick() {
+  mode = 'pick';
+  running = false;
+  if (timer) { clearInterval(timer); timer = null; }
+  taps = [];
+  freeze.width = window.innerWidth;
+  freeze.height = window.innerHeight;
+  freeze.style.display = 'block';
+  $('pickBar').style.display = 'flex';
+  $('camBar').style.display = 'none';
+  hud.style.display = 'none';
+  lost.style.display = 'none';
+  octx.clearRect(0, 0, ovl.width, ovl.height);
+  updatePickHint();
+  drawFreeze();
+}
+
+function exitPick(startTracking) {
+  freeze.style.display = 'none';
+  $('pickBar').style.display = 'none';
+  $('camBar').style.display = 'flex';
+  hud.style.display = 'block';
+  if (startTracking && taps.length === 4) {
+    const cs = sortTaps().map(p => [p[0] * PROC_W / freeze.width, p[1] * PROC_H / freeze.height]);
+    let ok = true;
+    for (const c of cs) {
+      if (c[0] < 8 || c[1] < 8 || c[0] > PROC_W - 8 || c[1] > PROC_H - 8) ok = false;
+    }
+    if (!ok) {
+      hud.innerHTML = 'Углы у самого края кадра — предмет виден не целиком.\nОтойдите дальше, чтобы весь предмет был в кадре, и выберите углы заново.';
+      corners = null;
+      mode = 'idle';
+      return;
+    }
+    corners = cs;
+    prevCorners = cs.map(c => c.slice());
+    prevArea = quadArea(cs);
+    smooth = null;
+    lostFrames = 0;
+    mode = 'track';
+    running = true;
+    timer = setInterval(processFrame, 150);
+  } else {
+    corners = null;
+    mode = 'idle';
+    hud.textContent = 'Выберите углы предмета, чтобы начать.';
+  }
+}
+
+freeze.addEventListener('click', e => {
+  if (mode !== 'pick' || taps.length >= 4) return;
+  const rect = freeze.getBoundingClientRect();
+  taps.push([e.clientX - rect.left, e.clientY - rect.top]);
+  updatePickHint();
+  drawFreeze();
+});
+
+function poseFrom(cornersList, w, h) {
+  const { w: ow, h: oh } = objSize();
+  const src = [[0, oh], [ow, oh], [ow, 0], [0, 0]];
+  const Hc = solveH(src, cornersList);
+  if (!Hc) return null;
+  return decomposePose(Hc, focal(), w / 2, h / 2);
+}
+
+function drawOverlay(cs) {
+  octx.clearRect(0, 0, ovl.width, ovl.height);
+  if (!cs) return;
+  const sx = ovl.width / PROC_W, sy = ovl.height / PROC_H;
+  octx.strokeStyle = '#58a6ff';
+  octx.lineWidth = 3;
+  octx.beginPath();
+  cs.forEach((p, i) => {
+    const x = p[0] * sx, y = p[1] * sy;
+    if (i === 0) octx.moveTo(x, y); else octx.lineTo(x, y);
+  });
+  octx.closePath();
+  octx.stroke();
+}
+
+function verifyEdges(gray, w, h, cs) {
+  let goodEdges = 0;
+  let gx = 0, gy = 0;
+  for (const p of cs) { gx += p[0]; gy += p[1]; }
+  gx /= 4; gy /= 4;
+  for (let e = 0; e < 4; e++) {
+    const P = cs[e], Q = cs[(e + 1) % 4];
+    const dx = Q[0] - P[0], dy = Q[1] - P[1];
+    const len = Math.hypot(dx, dy);
+    if (len < 8) continue;
+    const ux = dx / len, uy = dy / len;
+    const mx = (P[0] + Q[0]) / 2 - gx, my = (P[1] + Q[1]) / 2 - gy;
+    let nx = uy, ny = -ux;
+    if (nx * mx + ny * my < 0) { nx = -nx; ny = -ny; }
+    let hits = 0, tries = 0;
+    for (let s = 3; s <= 9; s += 3) {
+      const t = len * (s / 12);
+      const bx = P[0] + ux * t, by = P[1] + uy * t;
+      let lo = 255, hi = 0, ok = true;
+      for (let i = 0; i <= 8; i++) {
+        const m = 6 - i * 1.5;
+        const v = sampleBilinear(gray, w, h, bx + nx * m, by + ny * m);
+        if (v === null) { ok = false; break; }
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+      }
+      if (!ok) continue;
+      tries++;
+      if (hi - lo >= 40) hits++;
+    }
+    if (tries > 0 && hits / tries >= 0.6) goodEdges++;
+  }
+  return goodEdges;
+}
+
+function nearestPoint(p) {
+  let best = null;
+  for (const pt of points) {
+    const d = Math.hypot(pt.x - p.x, pt.y - p.y, pt.z - p.z) * 100;
+    if (!best || d < best.d) best = { name: pt.name, d: Math.round(d) };
+  }
+  return best;
+}
+
+function trackStep() {
+  pctx.drawImage(video, 0, 0, PROC_W, PROC_H);
+  let img;
+  try { img = pctx.getImageData(0, 0, PROC_W, PROC_H); } catch (e) { return; }
+  const gray = toGray(img.data, PROC_W, PROC_H);
+
+  const before = corners.map(c => c.slice());
+  for (let pass = 0; pass < 3; pass++) {
+    corners = refineCorners(gray, PROC_W, PROC_H, corners, 8, 8);
+  }
+  const disp = Math.max(...corners.map((c, i) => Math.hypot(c[0] - before[i][0], c[1] - before[i][1])));
+  if (disp > 6) {
+    corners = refineCorners(gray, PROC_W, PROC_H, corners, 20, 20);
+    corners = refineCorners(gray, PROC_W, PROC_H, corners, 8, 8);
+  }
+
+  let bad = false;
+  for (const c of corners) {
+    if (c[0] < 5 || c[1] < 5 || c[0] > PROC_W - 5 || c[1] > PROC_H - 5) bad = true;
+  }
+  const jump = Math.max(...corners.map((c, i) => Math.hypot(c[0] - prevCorners[i][0], c[1] - prevCorners[i][1])));
+  const area = quadArea(corners);
+  if (prevArea > 0 && Math.abs(area - prevArea) / prevArea > 0.3) bad = true;
+  if (jump > 30) bad = true;
+  if (verifyEdges(gray, PROC_W, PROC_H, corners) < 3) bad = true;
+  drawOverlay(bad ? null : corners);
+  prevCorners = corners.map(c => c.slice());
+  prevArea = area;
+
+  const pose = bad ? null : poseFrom(corners, PROC_W, PROC_H);
+  if (pose) {
+    lostFrames = 0;
+    lost.style.display = 'none';
+    smooth = smooth
+      ? { x: smooth.x * 0.75 + pose.x * 0.25, y: smooth.y * 0.75 + pose.y * 0.25, z: smooth.z * 0.75 + pose.z * 0.25 }
+      : { x: pose.x, y: pose.y, z: pose.z };
+    const { w: ow } = objSize();
+    const dist = Math.hypot(smooth.x, smooth.y, smooth.z);
+    const near = nearestPoint(smooth);
+    let text = 'Отслеживается: <b>' + dist.toFixed(2) + ' м от предмета</b>';
+    text += '\nСмещение: ' + Math.round(smooth.x * 100) + ' см от левого края, высота ' + Math.round(smooth.y * 100) + ' см от низа предмета';
+    if (near) text += '\nБлижайшая точка: <b>' + near.name + '</b> — ' + near.d + ' см';
+    hud.innerHTML = text;
+  } else {
+    lostFrames++;
+    if (lostFrames > 3) {
+      lost.style.display = 'block';
+      hud.innerHTML = 'ПРЕДМЕТ ПОТЕРЯН — камера слишком далеко сместилась или предмет не виден целиком.\nНаведите камеру на предмет и нажмите «Выбрать углы» заново.';
+    }
+  }
+}
+
+function processFrame() {
+  if (!running || mode !== 'track' || !corners) return;
+  trackStep();
+}
+
+async function startCam() {
+  errEl.textContent = '';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    errEl.textContent = 'Браузер не даёт доступ к камере. Откройте страницу в Chrome.';
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false
+    });
+  } catch (e) {
+    errEl.textContent = 'Камера недоступна: ' + e.message + '. Разрешите доступ к камере в Chrome.';
+    return;
+  }
+  video.srcObject = stream;
+  try { await video.play(); } catch (e) {}
+  home.style.display = 'none';
+  camView.style.display = 'block';
+  ovl.width = window.innerWidth;
+  ovl.height = window.innerHeight;
+  mode = 'idle';
+  corners = null;
+  hud.textContent = 'Наведите камеру на предмет так, чтобы он был виден целиком, и нажмите «Выбрать углы».';
+}
+
+function stopCam() {
+  running = false;
+  mode = 'idle';
+  if (timer) { clearInterval(timer); timer = null; }
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  freeze.style.display = 'none';
+  $('pickBar').style.display = 'none';
+  $('camBar').style.display = 'flex';
+  camView.style.display = 'none';
+  lost.style.display = 'none';
+  home.style.display = 'flex';
+}
+
+$('startCam').addEventListener('click', startCam);
+$('stopCam').addEventListener('click', stopCam);
+$('pickBtn').addEventListener('click', enterPick);
+$('resetTaps').addEventListener('click', () => { taps = []; updatePickHint(); drawFreeze(); });
+$('cancelPick').addEventListener('click', () => exitPick(false));
+$('confirmTaps').addEventListener('click', () => exitPick(true));
+$('savePt').addEventListener('click', () => {
+  if (!smooth || lostFrames > 3) { hud.textContent = 'Предмет не отслеживается — точку не сохранить.'; return; }
+  const name = prompt('Название точки (например: Кровать):');
+  if (!name) return;
+  points = points.filter(p => p.name !== name);
+  points.push({ name, x: smooth.x, y: smooth.y, z: smooth.z });
+  localStorage.setItem(LS_KEY, JSON.stringify(points));
+  hud.textContent = 'Точка «' + name + '» сохранена.';
+});
+document.querySelectorAll('#sizes button').forEach(b => {
+  b.addEventListener('click', () => {
+    $('wCm').value = b.dataset.w;
+    $('hCm').value = b.dataset.h;
+  });
+});
+$('calBtn2').addEventListener('click', () => {
+  if (!smooth || lostFrames > 3) { hud.textContent = 'Предмет не отслеживается. Встаньте на 1 м от плоскости предмета и попробуйте снова.'; return; }
+  const dist = Math.hypot(smooth.x, smooth.y, smooth.z);
+  if (dist < 0.5 || dist > 1.6) {
+    hud.textContent = 'Встаньте так, чтобы телефон был в 1 метре от плоскости предмета (сейчас ' + dist.toFixed(2) + ' м), и повторите.';
+    return;
+  }
+  calFactor = calFactor * dist;
+  localStorage.setItem('roomTrackerCal', String(calFactor));
+  hud.textContent = 'Калибровка сохранена. Расстояния теперь точные.';
+});
+</script>
+</body>
+</html>
