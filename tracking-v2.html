@@ -47,7 +47,7 @@
 <body>
 
 <div id="home">
-  <h1>Трекер позиции в комнате — v2.2</h1>
+  <h1>Трекер позиции в комнате — v2.3</h1>
   <div id="support">Проверка поддержки AR…</div>
   <a id="arcoreLink" style="display:none; color:#58a6ff; font-weight:600" href="https://play.google.com/store/apps/details?id=com.google.ar.core">Установить «Google Play Services for AR» из Play Маркета</a>
   <p>Наведите камеру на пол, двигайте телефон медленно, пока не появится круг. Тапните по кругу — это точка отсчёта комнаты (ставьте её всегда в одно и то же место, например у дверного косяка). Дальше телефон отслеживается с AR-точностью, а все сохранённые точки комнаты снова совпадут с реальными.</p>
@@ -89,9 +89,11 @@ try { points = JSON.parse(localStorage.getItem(LS_KEY) || '[]'); } catch (e) { p
 
 const home = $('home'), overlay = $('overlay'), hud = $('hud'), supportEl = $('support');
 let session = null, renderer = null, refSpace = null, viewerSpace = null, refSpaceType = 'local-floor';
-let hitTestSource = null, reticle = null, hitPose = null, viewerMReady = false;
+let hitTestSource = null, reticle = null, hitPose = null, viewerMReady = false, domOverlayOk = false;
 let originMatrix = null, originInv = new THREE.Matrix4();
+let hudMesh = null, hudCanvas = null, hudCtx = null, hudTex = null;
 const tmp = new THREE.Matrix4(), viewerM = new THREE.Matrix4();
+const OFF_MAT = new THREE.Matrix4().makeTranslation(0, -0.12, -0.6);
 
 let xrOk = false;
 if (navigator.xr) {
@@ -118,21 +120,33 @@ $('btnOrigin').addEventListener('click', () => {
 $('btnSave').addEventListener('click', savePoint);
 $('btnExit').addEventListener('click', endSession);
 
+const AR_CONFIGS = [
+  { name: 'стандартный', opts: { optionalFeatures: ['local-floor', 'hit-test', 'dom-overlay'], domOverlay: { root: overlay } } },
+  { name: 'без dom-overlay', opts: { optionalFeatures: ['local-floor', 'hit-test'] } },
+  { name: 'минимальный', opts: {} }
+];
+
 async function startAR() {
-  try {
-    session = await navigator.xr.requestSession('immersive-ar', {
-      optionalFeatures: ['local-floor', 'hit-test', 'dom-overlay'],
-      domOverlay: { root: overlay }
-    });
-  } catch (e) {
-    supportEl.textContent = 'Не удалось запустить AR (' + e.message + '). Установите «Google Play Services for AR» из Play Маркета, закройте Chrome полностью и откройте страницу заново.';
+  session = null;
+  let lastErr = 'неизвестно';
+  let usedConfig = null;
+  for (const cfg of AR_CONFIGS) {
+    try {
+      session = await navigator.xr.requestSession('immersive-ar', cfg.opts);
+      usedConfig = cfg.name;
+      break;
+    } catch (e) { lastErr = cfg.name + ': ' + e.message; }
+  }
+  if (!session) {
+    supportEl.textContent = 'AR не запустился ни в одном режиме (' + lastErr + '). Браузер: ' + navigator.userAgent + ' — напишите этот текст целиком.';
     home.style.display = 'flex';
     overlay.style.display = 'none';
     $('arcoreLink').style.display = 'inline-block';
     return;
   }
+  domOverlayOk = !!session.domOverlayState;
   home.style.display = 'none';
-  overlay.style.display = 'block';
+  if (domOverlayOk) overlay.style.display = 'block';
 
   renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -160,6 +174,17 @@ async function startAR() {
   reticle.visible = false;
   renderer.scene = new THREE.Scene();
   renderer.scene.add(reticle);
+
+  if (!domOverlayOk) {
+    hudCanvas = document.createElement('canvas');
+    hudCanvas.width = 640;
+    hudCanvas.height = 320;
+    hudCtx = hudCanvas.getContext('2d');
+    hudTex = new THREE.CanvasTexture(hudCanvas);
+    hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.25), new THREE.MeshBasicMaterial({ map: hudTex, transparent: true }));
+    hudMesh.matrixAutoUpdate = false;
+    renderer.scene.add(hudMesh);
+  }
 
   renderer.xr.setReferenceSpaceType(refSpaceType);
   await renderer.xr.setSession(session);
@@ -253,7 +278,28 @@ function onFrame(time, frame) {
       : 'Медленно водите телефон, сканируя пол…';
   }
   hud.innerHTML = lastHud;
+  if (hudMesh && viewerMReady) drawHud();
   renderer.render(renderer.scene, renderer.xr.getCamera());
+}
+
+function drawHud() {
+  hudCtx.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
+  hudCtx.fillStyle = 'rgba(0,0,0,0.65)';
+  hudCtx.fillRect(0, 0, hudCanvas.width, hudCanvas.height);
+  hudCtx.fillStyle = '#e6edf3';
+  hudCtx.font = '26px system-ui, sans-serif';
+  const text = lastHud.replace(/<[^>]*>/g, '');
+  const words = text.split(/\s+/);
+  let line = '';
+  const lines = [];
+  for (const w of words) {
+    if ((line + ' ' + w).trim().length > 40) { lines.push(line.trim()); line = w; }
+    else line += ' ' + w;
+  }
+  if (line.trim()) lines.push(line.trim());
+  lines.slice(0, 9).forEach((l, i) => hudCtx.fillText(l, 16, 40 + i * 34));
+  hudTex.needsUpdate = true;
+  hudMesh.matrix.copy(viewerM).multiply(OFF_MAT);
 }
 
 async function endSession() {
@@ -265,6 +311,7 @@ function onSessionEnd() {
   if (renderer.domElement) renderer.domElement.remove();
   renderer.dispose();
   renderer = null; session = null; originMatrix = null; hitPose = null; viewerMReady = false;
+  hudMesh = null; hudTex = null; hudCanvas = null; hudCtx = null; domOverlayOk = false;
   overlay.style.display = 'none';
   home.style.display = 'flex';
 }
