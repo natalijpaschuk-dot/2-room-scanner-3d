@@ -47,8 +47,9 @@
 <body>
 
 <div id="home">
-  <h1>Трекер позиции в комнате — v2.1</h1>
+  <h1>Трекер позиции в комнате — v2.2</h1>
   <div id="support">Проверка поддержки AR…</div>
+  <a id="arcoreLink" style="display:none; color:#58a6ff; font-weight:600" href="https://play.google.com/store/apps/details?id=com.google.ar.core">Установить «Google Play Services for AR» из Play Маркета</a>
   <p>Наведите камеру на пол, двигайте телефон медленно, пока не появится круг. Тапните по кругу — это точка отсчёта комнаты (ставьте её всегда в одно и то же место, например у дверного косяка). Дальше телефон отслеживается с AR-точностью, а все сохранённые точки комнаты снова совпадут с реальными.</p>
   <button id="start">Запустить AR-режим</button>
   <button id="startFallback" class="secondary" style="display:none">Примерный режим (датчики)</button>
@@ -100,8 +101,10 @@ if (xrOk) {
   supportEl.textContent = 'AR поддерживается — будет точность уровня AR.';
   supportEl.className = 'ok';
 } else {
-  supportEl.textContent = 'AR недоступен. Установите «Google Play Services for AR» из Play Маркета и откройте страницу в Chrome. Пока доступен только примерный режим.';
+  supportEl.textContent = 'AR недоступен: нет ARCore или Chrome его не видит. Установите ссылку ниже, затем ЗАКРОЙТЕ Chrome полностью и откройте страницу заново. Пока работает только примерный режим.';
   supportEl.className = 'bad';
+  $('arcoreLink').style.display = 'inline-block';
+  $('start').style.display = 'none';
   $('startFallback').style.display = '';
 }
 
@@ -122,7 +125,10 @@ async function startAR() {
       domOverlay: { root: overlay }
     });
   } catch (e) {
-    supportEl.textContent = 'Не удалось запустить AR: ' + e.message;
+    supportEl.textContent = 'Не удалось запустить AR (' + e.message + '). Установите «Google Play Services for AR» из Play Маркета, закройте Chrome полностью и откройте страницу заново.';
+    home.style.display = 'flex';
+    overlay.style.display = 'none';
+    $('arcoreLink').style.display = 'inline-block';
     return;
   }
   home.style.display = 'none';
