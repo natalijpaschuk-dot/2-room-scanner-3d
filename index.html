@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>3D-сканер комнаты 360° — два прохода + вверх/вниз</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    background: #0b0e14; color: #e8ecf4;
+    display: flex; flex-direction: column; align-items: center;
+    overflow: hidden; user-select: none; touch-action: manipulation;
+  }
+  h1 { font-size: 17px; font-weight: 600; padding: 10px 16px 2px; text-align: center; }
+  .sub { font-size: 12.5px; color: #8a93a6; text-align: center; padding: 2px 20px 10px; line-height: 1.5; max-width: 540px; }
+  .screen { display: none; flex-direction: column; align-items: center; width: 100%; height: 100%; }
+  .screen.active { display: flex; }
+  .camwrap {
+    position: relative; width: 100%; max-width: 640px;
+    aspect-ratio: 4 / 3; max-height: 50vh; margin: 0 auto;
+    background: #000; border-radius: 14px; overflow: hidden; flex-shrink: 0;
+  }
+  video, canvas.view { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  .sidebadge {
+    position: absolute; top: 10px; right: 10px; padding: 5px 12px; border-radius: 8px;
+    font-size: 13px; font-weight: 700; background: rgba(0,0,0,.6);
+  }
+  .side-right { color: #ffd166; }
+  .side-left { color: #6ee7ff; }
+  .yawbadge {
+    position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,.55);
+    padding: 5px 10px; border-radius: 8px; font-size: 13px; font-variant-numeric: tabular-nums;
+  }
+  .crosshair {
+    position: absolute; left: 50%; top: 50%; width: 44px; height: 44px;
+    transform: translate(-50%, -50%); pointer-events: none; opacity: .5;
+  }
+  .crosshair::before, .crosshair::after { content: ""; position: absolute; background: #4fd1c5; }
+  .crosshair::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
+  .crosshair::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
+  .ring {
+    position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%);
+    font-size: 12px; background: rgba(0,0,0,.55); padding: 4px 10px; border-radius: 8px; white-space: nowrap;
+  }
+  .rowbar { width: 100%; max-width: 460px; margin: 6px auto 0; padding: 0 16px; }
+  .rowlabel { font-size: 11px; color: #8a93a6; margin-bottom: 2px; }
+  .segbar { display: flex; gap: 2px; }
+  .seg { flex: 1; height: 6px; border-radius: 3px; background: #232a3a; }
+  .seg.done { background: #4fd1c5; }
+  .btnrow { display: flex; gap: 10px; margin: 12px 16px 0; flex-wrap: wrap; justify-content: center; }
+  button {
+    font: inherit; font-size: 14.5px; font-weight: 600;
+    background: #1c2434; color: #e8ecf4; border: 1px solid #2c3550;
+    padding: 11px 18px; border-radius: 12px; cursor: pointer;
+  }
+  button:active { transform: scale(.97); }
+  button.primary { background: #4fd1c5; border-color: #4fd1c5; color: #06231f; }
+  button.danger { background: #3a1c24; border-color: #5c2c38; color: #ffb4c0; }
+  button:disabled { opacity: .35; pointer-events: none; }
+  .hint { font-size: 13px; color: #8a93a6; text-align: center; padding: 8px 20px; max-width: 520px; line-height: 1.5; }
+  .viewerbox { position: relative; width: 100%; max-width: 640px; flex: 1; min-height: 36vh; margin: 0 auto; }
+  canvas.view { border-radius: 14px; }
+  .angleslider, .ctl { width: calc(100% - 32px); max-width: 480px; margin: 10px auto 0; accent-color: #4fd1c5; display: block; }
+  .ctl label { font-size: 12px; color: #8a93a6; display: flex; justify-content: space-between; margin-bottom: 2px; }
+  .status { font-size: 12px; color: #8a93a6; padding: 6px 0 12px; text-align: center; max-width: 540px; }
+  .warn { color: #ffcc66; }
+</style>
+</head>
+<body>
+
+<h1>3D-сканер комнаты 360°</h1>
+
+<section id="scr-start" class="screen active">
+  <div class="sub" style="margin-top:8px;">
+    Два прохода по кругу (камера <span style="color:#ffd166">справа</span>, затем
+    <span style="color:#6ee7ff">слева</span> от оси вращения) создают стерео-базис,
+    а три ряда по высоте (низ / середина / верх) добавляют обзор вверх-вниз.
+    Из кадров строится <b>облако 3D-точек</b> комнаты.
+    <br><br>
+    Совет: телефон на вытянутой руке, поворачивайтесь всем корпусом вокруг своей оси.
+    Во время круга плавно поднимайте и опускайте телефон, чтобы заполнить все три ряда.
+  </div>
+  <div class="btnrow" style="margin-top:14px;">
+    <button class="primary" id="btn-start">Включить камеру</button>
+  </div>
+  <div class="status" id="start-status"></div>
+</section>
+
+<section id="scr-capture" class="screen">
+  <div class="camwrap">
+    <video id="video" autoplay playsinline muted></video>
+    <div class="crosshair"></div>
+    <div class="sidebadge" id="sidebadge">КАМЕРА СПРАВА</div>
+    <div class="yawbadge" id="yawbadge">0°</div>
+    <div class="ring" id="ring">0 кадров</div>
+  </div>
+  <div class="rowbar"><div class="rowlabel" id="lbl-row0">ВЕРХ</div><div class="segbar" id="bar0"></div></div>
+  <div class="rowbar"><div class="rowlabel" id="lbl-row1">СЕРЕДИНА</div><div class="segbar" id="bar1"></div></div>
+  <div class="rowbar"><div class="rowlabel" id="lbl-row2">НИЗ</div><div class="segbar" id="bar2"></div></div>
+  <div class="hint" id="capthint"></div>
+  <div class="btnrow">
+    <button id="btn-recal">Точка отсчёта = здесь</button>
+    <button class="primary" id="btn-next" disabled>Далее →</button>
+  </div>
+  <div class="status" id="cap-status"></div>
+</section>
+
+<section id="scr-view" class="screen">
+  <div class="viewerbox"><canvas id="viewcanvas" class="view"></canvas></div>
+  <input type="range" class="angleslider" id="angleslider" min="0" max="359" value="0">
+  <div class="btnrow">
+    <button class="primary" id="btn-wiggle">3D (покачивание)</button>
+    <button id="btn-side">Обзор = наклон</button>
+    <button id="btn-model">3D-модель →</button>
+    <button id="btn-export">Кадры</button>
+    <button class="danger" id="btn-restart">Заново</button>
+  </div>
+  <div class="status" id="view-status"></div>
+</section>
+
+<section id="scr-model" class="screen">
+  <div class="viewerbox"><canvas id="glcanvas" class="view"></canvas></div>
+  <div class="ctl"><label>Смещение камеры от оси (базис) <span id="rv">0.30 м</span></label>
+    <input type="range" id="rslider" min="10" max="60" value="30"></div>
+  <div class="ctl"><label>Угол обзора камеры <span id="fv">60°</span></label>
+    <input type="range" id="fovslider" min="45" max="80" value="60"></div>
+  <div class="btnrow">
+    <button class="primary" id="btn-build">Построить модель</button>
+    <button id="btn-flip" disabled>Перевернуть</button>
+    <button id="btn-ply" disabled>Экспорт PLY</button>
+    <button class="danger" id="btn-backview">← К кадрам</button>
+  </div>
+  <div class="status" id="model-status">Построение занимает примерно 20–60 секунд. Модель — приблизительная: точность зависит от плавности круга и датчиков телефона.</div>
+</section>
+
+<script>
+(function () {
+  "use strict";
+
+  var STEP = 10;
+  var N = 36;
+  var ROWS = [-22, 0, 22];
+  var PITCH_TOL = 9;
+  var CAP_W = 960;
+  var WORK_W = 256;
+  var WIGGLE_HZ = 6;
+  var RAD = Math.PI / 180;
+
+  var frames = { right: [new Array(N), new Array(N), new Array(N)],
+                 left:  [new Array(N), new Array(N), new Array(N)] };
+  var donePasses = 0;
+  var curSide = "right";
+  var capturing = false;
+
+  var unwrapped = 0;
+  var lastAlpha = null;
+  var zero = 0;
+  var betaZero = 0;
+  var lastT = 0;
+  var speed = 0;
+  var gyroAvailable = false;
+  var timerCapture = null;
+
+  var viewMode = "wiggle";
+  var wiggleHi = false;
+  var lastWiggleTs = 0;
+
+  var corr = null;
+  var cloudPos = null, cloudCol = null;
+  var gl = null, glProg = null, glPosBuf = null, glColBuf = null, glPointCount = 0;
+  var orbit = { az: 0.6, el: 0.35, dist: 3 };
+  var cloudCenter = [0, 0, 0];
+  var dragged = false;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $("video");
+
+  function showScreen(id) {
+    document.querySelectorAll(".screen").forEach(function (s) { s.classList.remove("active"); });
+    $(id).classList.add("active");
+  }
+
+  function normDelta(d) {
+    while (d > 180) d -= 360;
+    while (d < -180) d += 360;
+    return d;
+  }
+
+  function relYaw() {
+    var r = normDelta(unwrapped - zero);
+    if (r < 0) r += 360;
+    return r;
+  }
+
+  function nearestRow(pitchRel) {
+    var best = -1, bd = 1e9;
+    for (var i = 0; i < 3; i++) {
+      var d = Math.abs(pitchRel - ROWS[i]);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return bd <= PITCH_TOL ? best : -1;
+  }
+
+  function buildBars() {
+    for (var r = 0; r < 3; r++) {
+      var bar = $("bar" + r);
+      bar.innerHTML = "";
+      for (var i = 0; i < N; i++) {
+        var s = document.createElement("div");
+        s.className = "seg";
+        bar.appendChild(s);
+      }
+    }
+  }
+
+  function countAll() {
+    var c = 0;
+    for (var side in frames) for (var r = 0; r < 3; r++)
+      for (var i = 0; i < N; i++) if (frames[side][r][i]) c++;
+    return c;
+  }
+
+  function countRow(side, r) {
+    var c = 0;
+    for (var i = 0; i < N; i++) if (frames[side][r][i]) c++;
+    return c;
+  }
+
+  function updateBars() {
+    for (var r = 0; r < 3; r++) {
+      var segs = $("bar" + r).children;
+      for (var i = 0; i < N; i++)
+        segs[i].className = "seg" + (frames[curSide][r][i] ? " done" : "");
+      var lbl = ["ВЕРХ", "СЕРЕДИНА", "НИЗ"][r] + ": " +
+        countRow("right", r) + " + " + countRow("left", r);
+      $("lbl-row" + r).textContent = lbl;
+    }
+    var total = countAll();
+    $("ring").textContent = total + " кадров";
+    $("btn-next").disabled = total < 60 || donePasses >= 2;
+  }
+
+  function beginPass(side) {
+    curSide = side;
+    capturing = true;
+    zero = unwrapped;
+    betaZero = currentBeta;
+    frames[side] = [new Array(N), new Array(N), new Array(N)];
+    $("sidebadge").textContent = side === "right" ? "КАМЕРА СПРАВА" : "КАМЕРА СЛЕВА";
+    $("sidebadge").className = "sidebadge " + (side === "right" ? "side-right" : "side-left");
+    $("capthint").innerHTML = side === "right"
+      ? "Проход 1: обойдите комнату на 360°, плавно поднимая и опуская телефон, чтобы заполнить все три ряда. Кадры снимаются сами."
+      : "Проход 2: перехватите телефон так, чтобы камера была <b>слева</b> от оси, и снова обойдите 360° из той же точки, с теми же наклонами вверх/вниз.";
+    updateBars();
+    $("yawbadge").textContent = "0°";
+  }
+
+  var currentBeta = 0;
+
+  function onOrientation(e) {
+    if (e.alpha === null || e.alpha === undefined) return;
+    gyroAvailable = true;
+    var now = Date.now();
+    if (lastAlpha !== null) {
+      var d = normDelta(e.alpha - lastAlpha);
+      unwrapped += d;
+      if (lastT > 0) {
+        var dt = (now - lastT) / 1000;
+        if (dt > 0) speed = Math.abs(d) / dt;
+      }
+    }
+    lastAlpha = e.alpha;
+    lastT = now;
+    currentBeta = e.beta === null ? 0 : e.beta;
+
+    if (capturing && donePasses < 2 && speed < 60) {
+      var rel = relYaw();
+      var idx = Math.round(rel / STEP) % N;
+      if (Math.abs(normDelta(rel - idx * STEP)) < 4) {
+        var pitchRel = currentBeta - betaZero;
+        var row = nearestRow(pitchRel);
+        if (row >= 0 && !frames[curSide][row][idx]) {
+          captureCell(row, idx, pitchRel);
+        }
+      }
+      $("yawbadge").textContent = Math.round(rel) + "° · ряд: " +
+        (nearestRow(pitchRel) < 0 ? "держи ровно / выше / ниже" : ["верх", "середина", "низ"][nearestRow(pitchRel)]);
+    }
+  }
+
+  function captureCell(row, idx, pitchRel) {
+    if (!video.videoWidth) return;
+    var c = document.createElement("canvas");
+    var scale = CAP_W / video.videoWidth;
+    c.width = CAP_W;
+    c.height = Math.round(video.videoHeight * scale);
+    c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+    var img = new Image();
+    img.src = c.toDataURL("image/jpeg", 0.87);
+    frames[curSide][row][idx] = { img: img, side: curSide, row: row, yawIdx: idx,
+      yawDeg: idx * STEP, pitchDeg: ROWS[row], rgba: null, gray: null, grayS: null };
+    updateBars();
+  }
+
+  function startCamera() {
+    return navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } },
+      audio: false
+    }).then(function (s) {
+      video.srcObject = s;
+      return video.play().catch(function () {});
+    });
+  }
+
+  function enableGyro() {
+    if (typeof DeviceOrientationEvent !== "undefined" &&
+        typeof DeviceOrientationEvent.requestPermission === "function") {
+      DeviceOrientationEvent.requestPermission().then(function (res) {
+        if (res === "granted") window.addEventListener("deviceorientation", onOrientation, true);
+      }).catch(function () {
+        $("cap-status").innerHTML = '<span class="warn">Датчики недоступны — съёмка по таймеру (средний ряд).</span>';
+        startTimerCapture();
+      });
+    } else if (typeof DeviceOrientationEvent !== "undefined") {
+      window.addEventListener("deviceorientation", onOrientation, true);
+      setTimeout(function () {
+        if (!gyroAvailable) {
+          $("cap-status").innerHTML = '<span class="warn">Датчик поворота не отвечает — съёмка по таймеру (средний ряд).</span>';
+          startTimerCapture();
+        }
+      }, 1500);
+    } else {
+      startTimerCapture();
+    }
+  }
+
+  function startTimerCapture() {
+    var t = 0;
+    timerCapture = setInterval(function () {
+      if (!capturing || donePasses >= 2) { clearInterval(timerCapture); return; }
+      t += STEP;
+      if (t > 360) { clearInterval(timerCapture); return; }
+      captureCell(1, Math.round(t / STEP) % N, 0);
+    }, 1200);
+  }
+
+  $("btn-start").addEventListener("click", function () {
+    $("start-status").textContent = "Включаю камеру…";
+    startCamera().then(function () {
+      enableGyro();
+      donePasses = 0;
+      frames = { right: [new Array(N), new Array(N), new Array(N)],
+                 left:  [new Array(N), new Array(N), new Array(N)] };
+      beginPass("right");
+      showScreen("scr-capture");
+      $("start-status").textContent = "";
+    }).catch(function (err) {
+      $("start-status").innerHTML = '<span class="warn">Камера недоступна: ' + err.message +
+        '. Откройте страницу по HTTPS и разрешите доступ к камере.</span>';
+    });
+  });
+
+  $("btn-recal").addEventListener("click", function () {
+    zero = unwrapped;
+    betaZero = currentBeta;
+    frames[curSide] = [new Array(N), new Array(N), new Array(N)];
+    updateBars();
+  });
+
+  $("btn-next").addEventListener("click", function () {
+    if (donePasses === 0) {
+      donePasses = 1;
+      capturing = false;
+      $("cap-status").textContent = "Проход 1 готов. Теперь камера слева!";
+      setTimeout(function () {
+        $("cap-status").textContent = "";
+        beginPass("left");
+      }, 2200);
+    } else {
+      donePasses = 2;
+      capturing = false;
+      openViewer();
+    }
+  });
+
+  function bestRow() {
+    var best = 1, bestC = -1;
+    for (var r = 0; r < 3; r++) {
+      var c = 0;
+      for (var i = 0; i < N; i++) if (frames.right[r][i] && frames.left[r][i]) c++;
+      if (c > bestC) { bestC = c; best = r; }
+    }
+    return best;
+  }
+
+  function openViewer() {
+    showScreen("scr-view");
+    var vc = $("viewcanvas");
+    var row = bestRow();
+    var first = null;
+    for (var i = 0; i < N && !first; i++)
+      first = frames.right[row][i] || frames.left[row][i];
+    if (!first) return;
+    vc.width = first.img.naturalWidth || CAP_W;
+    vc.height = first.img.naturalHeight || Math.round(CAP_W * 3 / 4);
+    $("view-status").textContent = countAll() +
+      " кадров. Крути телефон или слайдер — обзор комнаты. «3D-модель» строит облако точек.";
+    viewMode = "wiggle";
+    requestAnimationFrame(loop);
+  }
+
+  function idxFromYaw() {
+    if (gyroAvailable) return Math.round(relYaw() / STEP) % N;
+    return Math.round(parseFloat($("angleslider").value) / STEP) % N;
+  }
+
+  function drawPair(hi) {
+    var vc = $("viewcanvas");
+    var ctx = vc.getContext("2d");
+    var idx = idxFromYaw();
+    var row = bestRow();
+    var a = frames.right[row][idx] || frames.left[row][idx];
+    var b = frames.left[row][idx] || frames.right[row][idx];
+    for (var r = 0; r < 3 && !a; r++) {
+      a = frames.right[r][idx] || frames.left[r][idx];
+      b = frames.left[r][idx] || frames.right[r][idx];
+    }
+    if (!a) return;
+    var top = hi ? b : a;
+    var bot = hi ? a : b;
+    ctx.drawImage(top.img, 0, 0, vc.width, vc.height);
+    if (bot && bot !== top) {
+      ctx.globalAlpha = 0.35;
+      ctx.drawImage(bot.img, 0, 0, vc.width, vc.height);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function loop(ts) {
+    if (!$("scr-view").classList.contains("active")) return;
+    if (viewMode === "wiggle") {
+      if (ts - lastWiggleTs >= 1000 / WIGGLE_HZ) {
+        wiggleHi = !wiggleHi;
+        lastWiggleTs = ts;
+      }
+      drawPair(wiggleHi);
+    } else {
+      drawPair(false);
+    }
+    requestAnimationFrame(loop);
+  }
+
+  $("btn-wiggle").addEventListener("click", function () {
+    viewMode = "wiggle";
+    this.classList.add("primary");
+    $("btn-side").classList.remove("primary");
+  });
+
+  $("btn-side").addEventListener("click", function () {
+    viewMode = "side";
+    wiggleHi = false;
+    this.classList.add("primary");
+    $("btn-wiggle").classList.remove("primary");
+  });
+
+  $("angleslider").addEventListener("input", function () {
+    if (viewMode === "side" && !gyroAvailable) drawPair(false);
+  });
+
+  $("btn-export").addEventListener("click", function () {
+    var list = [];
+    ["right", "left"].forEach(function (side) {
+      for (var r = 0; r < 3; r++) for (var k = 0; k < N; k++)
+        if (frames[side][r][k]) list.push({ side: side, r: r, k: k });
+    });
+    var i = 0;
+    function next() {
+      if (i >= list.length) {
+        $("view-status").textContent = "Сохранено " + list.length +
+          " кадров. Для точной модели загрузите их в COLMAP/Meshroom.";
+        return;
+      }
+      var it = list[i++];
+      var a = document.createElement("a");
+      a.href = frames[it.side][it.r][it.k].img.src;
+      a.download = it.side + "_row" + it.r + "_" + (it.k * STEP) + "deg.jpg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(next, 350);
+    }
+    next();
+  });
+
+  $("btn-restart").addEventListener("click", function () {
+    donePasses = 0;
+    beginPass("right");
+    showScreen("scr-capture");
+  });
+
+  $("btn-model").addEventListener("click", function () {
+    showScreen("scr-model");
+    initGL();
+  });
+
+  $("btn-backview").addEventListener("click", function () {
+    showScreen("scr-view");
+    requestAnimationFrame(loop);
+  });
+
+  $("rslider").addEventListener("input", function () {
+    $("rv").textContent = (this.value / 100).toFixed(2) + " м";
+    if (corr) rebuild();
+  });
+
+  $("fovslider").addEventListener("input", function () {
+    $("fv").textContent = this.value + "°";
+    if (corr) rebuild();
+  });
+
+  function tick() { return new Promise(function (r) { setTimeout(r, 0); }); }
+
+  function frameData(f) {
+    if (f.gray) return;
+    var mw = WORK_W;
+    var mh = Math.round(mw * f.img.naturalHeight / f.img.naturalWidth);
+    var c = document.createElement("canvas");
+    c.width = mw; c.height = mh;
+    var ctx = c.getContext("2d");
+    ctx.drawImage(f.img, 0, 0, mw, mh);
+    var d = ctx.getImageData(0, 0, mw, mh).data;
+    f.mw = mw; f.mh = mh;
+    f.rgba = d;
+    var g = new Uint8Array(mw * mh);
+    for (var i = 0, p = 0; i < g.length; i++, p += 4)
+      g[i] = (d[p] * 3 + d[p + 1] * 4 + d[p + 2]) >> 3;
+    f.gray = g;
+    var sw = mw >> 2, sh = mh >> 2;
+    var gs = new Uint8Array(sw * sh);
+    for (var y = 0; y < sh; y++) for (var x = 0; x < sw; x++) {
+      var s = 0;
+      for (var dy = 0; dy < 4; dy++) for (var dx = 0; dx < 4; dx++)
+        s += g[(y * 4 + dy) * mw + x * 4 + dx];
+      gs[y * sw + x] = s >> 4;
+    }
+    f.sw = sw; f.sh = sh;
+    f.grayS = gs;
+  }
+
+  function patchStats(g, w, x0, y0, n) {
+    var s = 0, s2 = 0, i, v;
+    for (var y = 0; y < n; y++) for (var x = 0; x < n; x++) {
+      v = g[(y0 + y) * w + x0 + x];
+      s += v; s2 += v * v;
+    }
+    var cnt = n * n;
+    return { s: s, s2: s2, mean: s / cnt, std: Math.sqrt(Math.max(0, s2 / cnt - (s / cnt) * (s / cnt))) };
+  }
+
+  function bestNcc(gT, tx, ty, gS, sx, sy, half, n, w, h) {
+    var tp = patchStats(gT, w, tx, ty, n);
+    if (tp.std < 6) return null;
+    var best = -2, bx = -1, by = -1;
+    var nInv = 1 / (n * n);
+    var tDen = Math.sqrt(Math.max(1e-6, tp.s2 - tp.s * tp.s * nInv));
+    for (var dy = -half; dy <= half; dy++) {
+      var cy = sy + dy;
+      if (cy < 0 || cy + n > h) continue;
+      for (var dx = -half; dx <= half; dx++) {
+        var cx = sx + dx;
+        if (cx < 0 || cx + n > w) continue;
+        var s = 0, s2 = 0, st = 0;
+        for (var y = 0; y < n; y++) {
+          var ro = (cy + y) * w, to = (ty + y) * w;
+          for (var x = 0; x < n; x++) {
+            var v = gS[ro + cx + x];
+            s += v; s2 += v * v; st += v * gT[to + tx + x];
+          }
+        }
+        var sDen = Math.sqrt(Math.max(1e-6, s2 - s * s * nInv));
+        var score = (st - s * tp.s * nInv) / (sDen * tDen);
+        if (score > best) { best = score; bx = cx; by = cy; }
+      }
+    }
+    if (best < 0.6) return null;
+    return { x: bx, y: by, score: best };
+  }
+
+  function ensureImg(f) {
+    return new Promise(function (res) {
+      if (f.img.complete && f.img.naturalWidth) { res(); return; }
+      f.img.onload = function () { res(); };
+      f.img.onerror = function () { res(); };
+    });
+  }
+
+  function newMatch(f1, f2) {
+    frameData(f1); frameData(f2);
+    return { f1: f1, f2: f2, out: [], y: 10, x: 10 };
+  }
+
+  function matchStep(st, budget) {
+    var mw = st.f1.mw, mh = st.f1.mh, sw = st.f1.sw, sh = st.f1.sh;
+    var g1 = st.f1.gray, g2 = st.f2.gray, gs1 = st.f1.grayS, gs2 = st.f2.grayS;
+    var ops = 0;
+    while (st.y < mh - 14) {
+      while (st.x < mw - 14) {
+        var x = st.x, y = st.y;
+        var sx = Math.round(x / 4), sy = Math.round(y / 4);
+        if (sx >= 4 && sy >= 4 && sx + 7 <= sw - 4 && sy + 7 <= sh - 4) {
+          var c1 = bestNcc(gs1, sx - 3, sy - 3, gs2, sx - 3, sy - 3, 8, 7, sw, sh);
+          if (c1) {
+            var fx = c1.x * 4 + (x - sx * 4), fy = c1.y * 4 + (y - sy * 4);
+            if (fx >= 6 && fy >= 6 && fx + 9 <= mw && fy + 9 <= mh) {
+              var c2 = bestNcc(g1, x - 4, y - 4, g2, fx - 4, fy - 4, 4, 9, mw, mh);
+              if (c2 && c2.score >= 0.72) {
+                var p = (y * mw + x) * 4;
+                st.out.push({ f1: st.f1, f2: st.f2, u1: x, v1: y, u2: c2.x + 4, v2: c2.y + 4,
+                  r: st.f1.rgba[p], g: st.f1.rgba[p + 1], b: st.f1.rgba[p + 2] });
+              }
+            }
+          }
+        }
+        st.x += 10;
+        ops++;
+        if (ops >= budget) return false;
+      }
+      st.x = 10;
+      st.y += 10;
+    }
+    return true;
+  }
+
+  function collectPairs() {
+    var pairs = [];
+    ["right", "left"].forEach(function (side) {
+      for (var r = 0; r < 3; r++) {
+        var idxs = [];
+        for (var i = 0; i < N; i++) if (frames[side][r][i]) idxs.push(i);
+        for (var a = 0; a < idxs.length; a++) {
+          for (var b = a + 1; b < idxs.length; b++) {
+            if (idxs[b] - idxs[a] >= 3) {
+              pairs.push([frames[side][r][idxs[a]], frames[side][r][idxs[b]]]);
+              break;
+            }
+          }
+        }
+      }
+    });
+    return pairs;
+  }
+
+  function basisVecs(side, yawDeg, pitchDeg, r) {
+    var th = yawDeg * RAD, ph = pitchDeg * RAD;
+    var s = side === "right" ? 1 : -1;
+    var C = [s * r * Math.cos(th), 0, -s * r * Math.sin(th)];
+    var f = [-Math.sin(th) * Math.cos(ph), Math.sin(ph), -Math.cos(th) * Math.cos(ph)];
+    var rv = [Math.cos(th), 0, -Math.sin(th)];
+    var dn = [f[1] * rv[2] - f[2] * rv[1], f[2] * rv[0] - f[0] * rv[2], f[0] * rv[1] - f[1] * rv[0]];
+    var M = [rv[0], rv[1], rv[2], dn[0], dn[1], dn[2], f[0], f[1], f[2]];
+    return { C: C, M: M };
+  }
+
+  function mulMV(M, v) {
+    return [M[0] * v[0] + M[3] * v[1] + M[6] * v[2],
+            M[1] * v[0] + M[4] * v[1] + M[7] * v[2],
+            M[2] * v[0] + M[5] * v[1] + M[8] * v[2]];
+  }
+
+  function triangulate(c, r, hfov) {
+    var p1 = basisVecs(c.f1.side, c.f1.yawDeg, c.f1.pitchDeg, r);
+    var p2 = basisVecs(c.f2.side, c.f2.yawDeg, c.f2.pitchDeg, r);
+    var mw = c.f1.mw, mh = c.f1.mh;
+    var fx = (mw / 2) / Math.tan(hfov * RAD / 2);
+    var cx = mw / 2, cy = mh / 2;
+    function ray(f, u, v) {
+      var d = mulMV(f.M, [(u - cx) / fx, (v - cy) / fx, 1]);
+      var L = Math.hypot(d[0], d[1], d[2]);
+      return [d[0] / L, d[1] / L, d[2] / L];
+    }
+    var d1 = ray(p1, c.u1, c.v1);
+    var d2 = ray(p2, c.u2, c.v2);
+    var w0 = [p1.C[0] - p2.C[0], p1.C[1] - p2.C[1], p1.C[2] - p2.C[2]];
+    var a = 1, b = d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2], cc = 1;
+    var dd = d1[0] * w0[0] + d1[1] * w0[1] + d1[2] * w0[2];
+    var e = d2[0] * w0[0] + d2[1] * w0[1] + d2[2] * w0[2];
+    var den = a * cc - b * b;
+    if (Math.abs(den) < 1e-8) return null;
+    var s = (b * e - cc * dd) / den;
+    var t = (a * e - b * dd) / den;
+    if (s < 0.1 || t < 0.1 || s > 40 || t > 40) return null;
+    var P1 = [p1.C[0] + s * d1[0], p1.C[1] + s * d1[1], p1.C[2] + s * d1[2]];
+    var P2 = [p2.C[0] + t * d2[0], p2.C[1] + t * d2[1], p2.C[2] + t * d2[2]];
+    return [(P1[0] + P2[0]) / 2, (P1[1] + P2[1]) / 2, (P1[2] + P2[2]) / 2];
+  }
+
+  async function buildModel() {
+    var btn = $("btn-build");
+    btn.disabled = true;
+    $("btn-flip").disabled = true;
+    $("btn-ply").disabled = true;
+    corr = [];
+    var pairs = collectPairs();
+    if (pairs.length < 4) {
+      $("model-status").textContent = "Слишком мало кадров для построения. Переснимите, заполнив хотя бы средний ряд.";
+      btn.disabled = false;
+      return;
+    }
+    for (var i = 0; i < pairs.length; i++) {
+      $("model-status").textContent = "Сопоставление кадров: пара " + (i + 1) + " / " + pairs.length + "…";
+      await ensureImg(pairs[i][0]);
+      await ensureImg(pairs[i][1]);
+      await tick();
+      var st = newMatch(pairs[i][0], pairs[i][1]);
+      while (!matchStep(st, 150)) await tick();
+      corr = corr.concat(st.out);
+      await tick();
+    }
+    $("model-status").textContent = "Триангуляция точек…";
+    await tick();
+    rebuild();
+    btn.disabled = false;
+  }
+
+  var imgWaitNeeded = null;
+
+  function rebuild() {
+    if (!corr || !corr.length) return;
+    var r = parseFloat($("rslider").value) / 100;
+    var hfov = parseFloat($("fovslider").value);
+    var pos = [], col = [];
+    for (var i = 0; i < corr.length; i++) {
+      var P = triangulate(corr[i], r, hfov);
+      if (P) {
+        pos.push(P[0], P[1], P[2]);
+        col.push(corr[i].r / 255, corr[i].g / 255, corr[i].b / 255);
+      }
+    }
+    var total = pos.length / 3;
+    if (!total) {
+      $("model-status").textContent = "Точек не нашлось: попробуйте изменить базис или угол обзора, или переснимите плавнее.";
+      return;
+    }
+    var stride = Math.max(1, Math.ceil(total / 250000));
+    var fp = [], fc = [];
+    for (var j = 0; j < total; j += stride) {
+      fp.push(pos[j * 3], pos[j * 3 + 1], pos[j * 3 + 2]);
+      fc.push(col[j * 3], col[j * 3 + 1], col[j * 3 + 2]);
+    }
+    var min = [1e9, 1e9, 1e9], max = [-1e9, -1e9, -1e9];
+    for (var k = 0; k < fp.length; k += 3) {
+      for (var a = 0; a < 3; a++) {
+        if (fp[k + a] < min[a]) min[a] = fp[k + a];
+        if (fp[k + a] > max[a]) max[a] = fp[k + a];
+      }
+    }
+    cloudCenter = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+    var rad = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2 || 1;
+    orbit.dist = rad * 2.5;
+    cloudPos = new Float32Array(fp);
+    cloudCol = new Float32Array(fc);
+    uploadCloud(cloudPos, cloudCol);
+    $("btn-flip").disabled = false;
+    $("btn-ply").disabled = false;
+    $("model-status").textContent = "Готово: " + Math.round(fp.length / 3) +
+      " точек. Вращай пальцем, зум двумя пальцами / колесом.";
+  }
+
+  function initGL() {
+    var canvas = $("glcanvas");
+    var box = canvas.parentElement;
+    canvas.width = box.clientWidth * (window.devicePixelRatio || 1);
+    canvas.height = box.clientHeight * (window.devicePixelRatio || 1);
+    if (!gl) {
+      gl = canvas.getContext("webgl") || canvas.getContext("experimental-webgl");
+      if (!gl) {
+        $("model-status").innerHTML = '<span class="warn">WebGL недоступен в этом браузере.</span>';
+        return;
+      }
+      var vs = "attribute vec3 aPos; attribute vec3 aCol; uniform mat4 uMVP; varying vec3 vCol;" +
+        "void main(){ gl_Position = uMVP * vec4(aPos, 1.0); gl_PointSize = 2.0; vCol = aCol; }";
+      var fs = "precision mediump float; varying vec3 vCol; void main(){ gl_FragColor = vec4(vCol, 1.0); }";
+      function sh(type, src) {
+        var s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return s;
+      }
+      glProg = gl.createProgram();
+      gl.attachShader(glProg, sh(gl.VERTEX_SHADER, vs));
+      gl.attachShader(glProg, sh(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(glProg);
+      gl.useProgram(glProg);
+      glPosBuf = gl.createBuffer();
+      glColBuf = gl.createBuffer();
+      gl.enable(gl.DEPTH_TEST);
+      requestAnimationFrame(glLoop);
+    }
+  }
+
+  function uploadCloud(pos, col) {
+    glPointCount = pos.length / 3;
+    gl.bindBuffer(gl.ARRAY_BUFFER, glPosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, glColBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+    var aPos = gl.getAttribLocation(glProg, "aPos");
+    var aCol = gl.getAttribLocation(glProg, "aCol");
+    gl.bindBuffer(gl.ARRAY_BUFFER, glPosBuf);
+    gl.enableVertexAttribArray(aPos);
+    gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, glColBuf);
+    gl.enableVertexAttribArray(aCol);
+    gl.vertexAttribPointer(aCol, 3, gl.FLOAT, false, 0, 0);
+  }
+
+  function persp(fovy, asp, n, f) {
+    var t = 1 / Math.tan(fovy / 2);
+    return [t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0];
+  }
+
+  function lookAt(eye, c, up) {
+    function norm(v) { var L = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / L, v[1] / L, v[2] / L]; }
+    function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+    function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+    var z = norm([eye[0] - c[0], eye[1] - c[1], eye[2] - c[2]]);
+    var x = norm(cross(up, z));
+    var y = cross(z, x);
+    return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0,
+      -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
+  }
+
+  function matMul(A, B) {
+    var o = new Array(16);
+    for (var c = 0; c < 4; c++) for (var r = 0; r < 4; r++) {
+      var s = 0;
+      for (var k = 0; k < 4; k++) s += A[k * 4 + r] * B[c * 4 + k];
+      o[c * 4 + r] = s;
+    }
+    return o;
+  }
+
+  function glLoop() {
+    if (!$("scr-model").classList.contains("active") || !gl) return;
+    var canvas = $("glcanvas");
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.043, 0.055, 0.078, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (glPointCount) {
+      var eye = [cloudCenter[0] + orbit.dist * Math.cos(orbit.el) * Math.sin(orbit.az),
+                 cloudCenter[1] + orbit.dist * Math.sin(orbit.el),
+                 cloudCenter[2] + orbit.dist * Math.cos(orbit.el) * Math.cos(orbit.az)];
+      var P = persp(50 * RAD, canvas.width / canvas.height, 0.01, 100);
+      var V = lookAt(eye, cloudCenter, [0, 1, 0]);
+      var MVP = matMul(P, V);
+      gl.uniformMatrix4fv(gl.getUniformLocation(glProg, "uMVP"), false, new Float32Array(MVP));
+      gl.drawArrays(gl.POINTS, 0, glPointCount);
+    }
+    requestAnimationFrame(glLoop);
+  }
+
+  (function bindOrbit() {
+    var canvas = $("glcanvas");
+    var last = null, pinchD = 0;
+    function touchDist(t) {
+      var dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY;
+      return Math.hypot(dx, dy);
+    }
+    canvas.addEventListener("touchstart", function (e) {
+      if (e.touches.length === 1) last = [e.touches[0].clientX, e.touches[0].clientY];
+      if (e.touches.length === 2) pinchD = touchDist(e.touches);
+    }, { passive: true });
+    canvas.addEventListener("touchmove", function (e) {
+      e.preventDefault();
+      if (e.touches.length === 1 && last) {
+        orbit.az += (e.touches[0].clientX - last[0]) * 0.006;
+        orbit.el = Math.max(-1.4, Math.min(1.4, orbit.el + (e.touches[0].clientY - last[1]) * 0.006));
+        last = [e.touches[0].clientX, e.touches[0].clientY];
+      } else if (e.touches.length === 2) {
+        var d = touchDist(e.touches);
+        if (pinchD > 0) orbit.dist = Math.max(0.05, orbit.dist * pinchD / d);
+        pinchD = d;
+      }
+    });
+    canvas.addEventListener("touchend", function () { last = null; pinchD = 0; }, { passive: true });
+    canvas.addEventListener("mousedown", function (e) { last = [e.clientX, e.clientY]; dragged = false; });
+    window.addEventListener("mousemove", function (e) {
+      if (!last) return;
+      orbit.az += (e.clientX - last[0]) * 0.006;
+      orbit.el = Math.max(-1.4, Math.min(1.4, orbit.el + (e.clientY - last[1]) * 0.006));
+      last = [e.clientX, e.clientY];
+      dragged = true;
+    });
+    window.addEventListener("mouseup", function () { last = null; });
+    canvas.addEventListener("wheel", function (e) {
+      e.preventDefault();
+      orbit.dist = Math.max(0.05, orbit.dist * (e.deltaY > 0 ? 1.1 : 0.9));
+    }, { passive: false });
+  })();
+
+  $("btn-build").addEventListener("click", buildModel);
+
+  $("btn-flip").addEventListener("click", function () {
+    if (!cloudPos) return;
+    for (var i = 1; i < cloudPos.length; i += 3) cloudPos[i] = -cloudPos[i];
+    uploadCloud(cloudPos, cloudCol);
+  });
+
+  $("btn-ply").addEventListener("click", function () {
+    if (!cloudPos) return;
+    var n = glPointCount;
+    var lines = ["ply", "format ascii 1.0", "element vertex " + n,
+      "property float x", "property float y", "property float z",
+      "property uchar red", "property uchar green", "property uchar blue",
+      "end_header"];
+    for (var i = 0; i < n; i++) {
+      lines.push(cloudPos[i * 3].toFixed(3) + " " + cloudPos[i * 3 + 1].toFixed(3) + " " +
+        cloudPos[i * 3 + 2].toFixed(3) + " " + Math.round(cloudCol[i * 3] * 255) + " " +
+        Math.round(cloudCol[i * 3 + 1] * 255) + " " + Math.round(cloudCol[i * 3 + 2] * 255));
+    }
+    var blob = new Blob([lines.join("\n")], { type: "text/plain" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "room-3d.ply";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+  });
+
+  buildBars();
+})();
+</script>
+</body>
+</html>
