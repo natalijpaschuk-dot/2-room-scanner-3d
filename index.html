@@ -129,6 +129,7 @@
   <div class="btnrow">
     <button class="primary" id="btn-build">Построить модель</button>
     <button id="btn-flip" disabled>Перевернуть</button>
+    <button id="btn-depth" disabled>Глубина наизнанку</button>
     <button id="btn-ply" disabled>Экспорт PLY</button>
     <button class="danger" id="btn-backview">← К кадрам</button>
   </div>
@@ -168,6 +169,7 @@
   var lastWiggleTs = 0;
 
   var corr = null;
+  var depthFlip = 1;
   var cloudPos = null, cloudCol = null;
   var gl = null, glProg = null, glPosBuf = null, glColBuf = null, glPointCount = 0;
   var orbit = { az: 0.6, el: 0.35, dist: 3 };
@@ -616,9 +618,12 @@
             if (fx >= 6 && fy >= 6 && fx + 9 <= mw && fy + 9 <= mh) {
               var c2 = bestNcc(g1, x - 4, y - 4, g2, fx - 4, fy - 4, 4, 9, mw, mh);
               if (c2 && c2.score >= 0.72) {
-                var p = (y * mw + x) * 4;
-                st.out.push({ f1: st.f1, f2: st.f2, u1: x, v1: y, u2: c2.x + 4, v2: c2.y + 4,
-                  r: st.f1.rgba[p], g: st.f1.rgba[p + 1], b: st.f1.rgba[p + 2] });
+                var back = bestNcc(g2, c2.x, c2.y, g1, x - 4, y - 4, 4, 9, mw, mh);
+                if (back && Math.abs(back.x + 4 - x) <= 2 && Math.abs(back.y + 4 - y) <= 2) {
+                  var p = (y * mw + x) * 4;
+                  st.out.push({ f1: st.f1, f2: st.f2, u1: x, v1: y, u2: c2.x + 4, v2: c2.y + 4,
+                    r: st.f1.rgba[p], g: st.f1.rgba[p + 1], b: st.f1.rgba[p + 2] });
+                }
               }
             }
           }
@@ -640,8 +645,9 @@
         var idxs = [];
         for (var i = 0; i < N; i++) if (frames[side][r][i]) idxs.push(i);
         for (var a = 0; a < idxs.length; a++) {
+          var gap = (a % 2 === 0) ? 3 : 5;
           for (var b = a + 1; b < idxs.length; b++) {
-            if (idxs[b] - idxs[a] >= 3) {
+            if (idxs[b] - idxs[a] >= gap) {
               pairs.push([frames[side][r][idxs[a]], frames[side][r][idxs[b]]]);
               break;
             }
@@ -654,7 +660,7 @@
 
   function basisVecs(side, yawDeg, pitchDeg, r) {
     var th = yawDeg * RAD, ph = pitchDeg * RAD;
-    var s = side === "right" ? 1 : -1;
+    var s = (side === "right" ? 1 : -1) * depthFlip;
     var C = [s * r * Math.cos(th), 0, -s * r * Math.sin(th)];
     var f = [-Math.sin(th) * Math.cos(ph), Math.sin(ph), -Math.cos(th) * Math.cos(ph)];
     var rv = [Math.cos(th), 0, -Math.sin(th)];
@@ -700,6 +706,7 @@
     var btn = $("btn-build");
     btn.disabled = true;
     $("btn-flip").disabled = true;
+    $("btn-depth").disabled = true;
     $("btn-ply").disabled = true;
     corr = [];
     var pairs = collectPairs();
@@ -763,6 +770,7 @@
     cloudCol = new Float32Array(fc);
     uploadCloud(cloudPos, cloudCol);
     $("btn-flip").disabled = false;
+    $("btn-depth").disabled = false;
     $("btn-ply").disabled = false;
     $("model-status").textContent = "Готово: " + Math.round(fp.length / 3) +
       " точек. Вращай пальцем, зум двумя пальцами / колесом.";
@@ -906,6 +914,11 @@
     if (!cloudPos) return;
     for (var i = 1; i < cloudPos.length; i += 3) cloudPos[i] = -cloudPos[i];
     uploadCloud(cloudPos, cloudCol);
+  });
+
+  $("btn-depth").addEventListener("click", function () {
+    depthFlip = -depthFlip;
+    if (corr && corr.length) rebuild();
   });
 
   $("btn-ply").addEventListener("click", function () {
