@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Эхо-сканер поверхностей</title>
+<style>
+* { box-sizing: border-box; }
+body { margin: 0; padding: 12px; background: #000; color: #eee; font-family: system-ui, -apple-system, sans-serif; text-align: center; }
+h1 { font-size: 18px; margin: 4px 0 10px; }
+#radar { width: 92vw; max-width: 480px; height: auto; background: #000; border: 1px solid #234; border-radius: 12px; }
+#status { margin: 10px 0 4px; font-size: 14px; min-height: 20px; }
+#nearest { font-size: 16px; margin: 4px 0 10px; color: #4f8; }
+button { font-family: inherit; font-size: 16px; padding: 10px 22px; margin: 0 6px; border: none; border-radius: 10px; background: #264; color: #fff; }
+button:disabled { background: #444; }
+#startBtn { background: #484; }
+#hint { font-size: 12px; color: #9a9; line-height: 1.5; max-width: 480px; margin: 12px auto; }
+</style>
+</head>
+<body>
+<h1>Эхо-сканер поверхностей</h1>
+<canvas id="radar" width="480" height="480"></canvas>
+<div id="status">Нажмите «Старт» и разрешите доступ к микрофону</div>
+<div id="nearest">Ближняя поверхность: —</div>
+<div>
+<button id="startBtn">Старт</button>
+<button id="stopBtn" disabled>Стоп</button>
+</div>
+<p id="hint">Тихая комната. Телефон издаёт короткие щелчки — это рабочий зондирующий сигнал, громкость держите минимальной. Медленно поворачивайте телефон вокруг своей оси: по задержке эхо от стен, мебели и людей радар оценивает расстояние до поверхностей. Направление поворота берётся из гироскопа. Страницу нужно открывать по HTTPS или на localhost, иначе браузер не даст микрофон.</p>
+<script>
+'use strict';
+
+const SPEED_OF_SOUND = 343;
+const CHIRP_SEC = 0.004;
+const CHIRP_F0 = 2000;
+const CHIRP_F1 = 7000;
+const LISTEN_SEC = 0.15;
+const MIN_DIST = 0.3;
+const MAX_DIST = 15;
+const RADAR_RANGE = 12;
+const PING_INTERVAL_MS = 350;
+const MAX_MEASUREMENTS = 3000;
+const PEAK_SEPARATION_SEC = 0.004;
+
+const canvas = document.getElementById('radar');
+const g2d = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const nearestEl = document.getElementById('nearest');
+const startBtn = document.getElementById('startBtn');
+const stopBtn = document.getElementById('stopBtn');
+
+let audioCtx = null;
+let micStream = null;
+let processor = null;
+let micSource = null;
+let muteGain = null;
+let chirpBuffer = null;
+let template = null;
+let capturing = false;
+let captureChunks = [];
+let captureLength = 0;
+let captureTarget = 0;
+let measurements = [];
+let alpha = null;
+let pingTimer = null;
+let running = false;
+
+function makeChirp(sampleRate) {
+  const n = Math.max(1, Math.floor(CHIRP_SEC * sampleRate));
+  const out = new Float32Array(n);
+  const k = (CHIRP_F1 - CHIRP_F0) / CHIRP_SEC;
+  for (let i = 0; i < n; i++) {
+    const t = i / sampleRate;
+    const phase = 2 * Math.PI * (CHIRP_F0 * t + 0.5 * k * t * t);
+    const env = Math.sin(Math.PI * i / n) ** 2;
+    out[i] = Math.sin(phase) * env;
+  }
+  return out;
+}
+
+function setStatus(text) {
+  statusEl.textContent = text;
+}
+
+async function start() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+  } catch (err) {
+    setStatus('Нет доступа к микрофону: ' + err.message);
+    return;
+  }
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  audioCtx = new AudioCtx();
+  await audioCtx.resume();
+  template = makeChirp(audioCtx.sampleRate);
+  chirpBuffer = audioCtx.createBuffer(1, template.length, audioCtx.sampleRate);
+  chirpBuffer.getChannelData(0).set(template);
+  micSource = audioCtx.createMediaStreamSource(micStream);
+  processor = audioCtx.createScriptProcessor(4096, 1, 1);
+  muteGain = audioCtx.createGain();
+  muteGain.gain.value = 0;
+  micSource.connect(processor);
+  processor.connect(muteGain);
+  muteGain.connect(audioCtx.destination);
+  processor.onaudioprocess = onAudio;
+  measurements = [];
+  running = true;
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  setStatus('Сканирование... щелчков не слышно? Проверьте громкость и тихую обстановку');
+  ping();
+}
+
+function stop() {
+  running = false;
+  if (pingTimer) { clearTimeout(pingTimer); pingTimer = null; }
+  capturing = false;
+  if (processor) { processor.onaudioprocess = null; processor.disconnect(); processor = null; }
+  if (micSource) { micSource.disconnect(); micSource = null; }
+  if (muteGain) { muteGain.disconnect(); muteGain = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  if (audioCtx) { audioCtx.close(); audioCtx = null; }
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+  setStatus('Остановлено');
+  draw();
+}
+
+function ping() {
+  if (!running) return;
+  capturing = true;
+  captureChunks = [];
+  captureLength = 0;
+  captureTarget = Math.floor(audioCtx.sampleRate * LISTEN_SEC);
+  const src = audioCtx.createBufferSource();
+  src.buffer = chirpBuffer;
+  const gain = audioCtx.createGain();
+  gain.gain.value = 0.3;
+  src.connect(gain);
+  gain.connect(audioCtx.destination);
+  src.start();
+  pingTimer = setTimeout(ping, PING_INTERVAL_MS);
+}
+
+function onAudio(e) {
+  if (!capturing) return;
+  const input = e.inputBuffer.getChannelData(0);
+  captureChunks.push(new Float32Array(input));
+  captureLength += input.length;
+  if (captureLength >= captureTarget) {
+    capturing = false;
+    const data = new Float32Array(captureLength);
+    let off = 0;
+    for (const chunk of captureChunks) {
+      data.set(chunk, off);
+      off += chunk.length;
+    }
+    captureChunks = [];
+    analyzeEcho(data);
+  }
+}
+
+function analyzeEcho(data) {
+  const t = template;
+  const n = t.length;
+  const sampleRate = audioCtx.sampleRate;
+  let templateEnergy = 0;
+  for (let i = 0; i < n; i++) templateEnergy += t[i] * t[i];
+  const lagCount = data.length - n;
+  if (lagCount <= 0) return;
+  const correlations = new Float32Array(lagCount);
+  let maxCorr = 0;
+  for (let lag = 0; lag < lagCount; lag++) {
+    let dot = 0;
+    let energy = 0;
+    for (let i = 0; i < n; i++) {
+      const v = data[lag + i];
+      dot += v * t[i];
+      energy += v * v;
+    }
+    const denom = Math.sqrt(energy * templateEnergy);
+    const c = denom > 1e-8 ? dot / denom : 0;
+    correlations[lag] = c;
+    if (c > maxCorr) maxCorr = c;
+  }
+  const minSep = Math.max(1, Math.floor(PEAK_SEPARATION_SEC * sampleRate));
+  const threshold = Math.max(0.3, maxCorr * 0.1);
+  const peaks = [];
+  for (let lag = 1; lag < lagCount - 1; lag++) {
+    const c = correlations[lag];
+    if (c > threshold && c >= correlations[lag - 1] && c >= correlations[lag + 1]) {
+      const last = peaks[peaks.length - 1];
+      if (last && lag - last.lag < minSep) {
+        if (c > last.corr) { last.lag = lag; last.corr = c; }
+      } else {
+        peaks.push({ lag: lag, corr: c });
+      }
+    }
+  }
+  if (peaks.length < 2) {
+    setStatus('Эхо не обнаружено — уменьшите дистанцию до стены или увеличьте громкость зонда');
+    return;
+  }
+  const direct = peaks[0];
+  const distances = [];
+  for (let i = 1; i < peaks.length; i++) {
+    const delay = (peaks[i].lag - direct.lag) / sampleRate;
+    const dist = delay * SPEED_OF_SOUND / 2;
+    if (dist >= MIN_DIST && dist <= MAX_DIST) distances.push(dist);
+  }
+  if (!distances.length) return;
+  for (const d of distances) {
+    measurements.push({ angle: alpha, dist: d });
+  }
+  if (measurements.length > MAX_MEASUREMENTS) {
+    measurements = measurements.slice(measurements.length - MAX_MEASUREMENTS);
+  }
+  const recent = measurements.slice(-20);
+  const nearest = Math.min.apply(null, recent.map(m => m.dist));
+  nearestEl.textContent = 'Ближняя поверхность: ' + nearest.toFixed(2) + ' м';
+  setStatus('Измерений: ' + measurements.length + (alpha == null ? ' (гироскоп недоступен — показан график дистанции)' : ''));
+  draw();
+}
+
+function distanceColor(d) {
+  const ratio = Math.min(1, d / RADAR_RANGE);
+  const r = Math.floor(255 * ratio);
+  const gr = Math.floor(255 * (1 - ratio));
+  return 'rgb(' + r + ',' + gr + ',80)';
+}
+
+function draw() {
+  const w = canvas.width;
+  const h = canvas.height;
+  g2d.fillStyle = '#000';
+  g2d.fillRect(0, 0, w, h);
+  const cx = w / 2;
+  const cy = h / 2;
+  const scale = (Math.min(w, h) / 2 - 30) / RADAR_RANGE;
+  g2d.strokeStyle = '#234';
+  g2d.fillStyle = '#567';
+  g2d.font = '11px system-ui';
+  for (let d = 2; d <= RADAR_RANGE; d += 2) {
+    g2d.beginPath();
+    g2d.arc(cx, cy, d * scale, 0, 2 * Math.PI);
+    g2d.stroke();
+    g2d.fillText(d + ' м', cx + 4, cy - d * scale + 12);
+  }
+  const hasAngle = measurements.some(m => m.angle != null);
+  if (hasAngle) {
+    for (const m of measurements) {
+      if (m.angle == null) continue;
+      const a = (m.angle - 90) * Math.PI / 180;
+      const r = Math.min(m.dist, RADAR_RANGE) * scale;
+      const x = cx + r * Math.cos(a);
+      const y = cy + r * Math.sin(a);
+      g2d.fillStyle = distanceColor(m.dist);
+      g2d.beginPath();
+      g2d.arc(x, y, 3, 0, 2 * Math.PI);
+      g2d.fill();
+    }
+  } else if (measurements.length) {
+    const recent = measurements.slice(-120);
+    g2d.strokeStyle = '#4f8';
+    g2d.beginPath();
+    recent.forEach((m, i) => {
+      const x = 10 + i * (w - 20) / Math.max(1, recent.length - 1);
+      const y = h - 10 - Math.min(m.dist, RADAR_RANGE) * (h - 20) / RADAR_RANGE;
+      if (i === 0) g2d.moveTo(x, y); else g2d.lineTo(x, y);
+    });
+    g2d.stroke();
+  }
+}
+
+startBtn.addEventListener('click', start);
+stopBtn.addEventListener('click', stop);
+
+window.addEventListener('deviceorientation', (e) => {
+  if (e.alpha != null) alpha = e.alpha;
+});
+
+draw();
+</script>
+</body>
+</html>
