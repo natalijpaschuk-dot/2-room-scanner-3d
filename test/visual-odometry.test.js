@@ -1,4 +1,5 @@
 const assert = require("assert");
+const fs = require("fs");
 const VO = require("../visual-odometry.js");
 
 const K = { fx: 800, fy: 800, cx: 320, cy: 240 };
@@ -86,5 +87,9 @@ for (const recovered of integratedPoints) {
   assert(recovered.point.z < 2);
 }
 assert(VO.detectFeatures(integratedA, iw, ih, 20, 100).length > 0);
+
+const html = fs.readFileSync(__dirname + "/../visual-odometry.html", "utf8");
+assert(!html.includes('<script src="visual-odometry.js"></script>'));
+assert(html.includes("root.VisualOdometry = factory()"));
 
 console.log("visual-odometry tests passed");
