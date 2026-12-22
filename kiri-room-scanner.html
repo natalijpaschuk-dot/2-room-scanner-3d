@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3D сканер комнаты — KIRI Engine</title>
+  <style>
+    body { font-family: sans-serif; margin: 16px; background: #111; color: #eee; }
+    video { width: 100%; max-width: 640px; background: #000; border: 1px solid #444; margin: 8px 0; }
+    input, select { background: #222; color: #eee; border: 1px solid #555; padding: 8px; margin: 4px 0; max-width: 100%; box-sizing: border-box; }
+    input[type="password"] { width: 100%; max-width: 640px; }
+    button { background: #1673d1; color: white; border: 0; padding: 10px 14px; margin: 4px 4px 4px 0; font-size: 15px; cursor: pointer; }
+    button:disabled { background: #444; }
+    #status { max-width: 640px; padding: 10px; background: #222; margin: 8px 0; line-height: 1.5; white-space: pre-line; }
+    #status.error { color: #ff8a80; }
+    #download { display: inline-block; background: #2e7d32; color: white; padding: 10px 14px; margin-top: 8px; text-decoration: none; }
+    .note { max-width: 640px; color: #bbb; font-size: 13px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>3D сканер комнаты</h1>
+  <p class="note">Телефон снимает фотографии, а KIRI Engine строит 3D-модель в облаке. Нужны KIRI Engine Developer account, API key и кредиты. Фотографии загружаются на сервер KIRI Engine. Для камеры нужен HTTPS или localhost.</p>
+
+  <label for="apiKey">KIRI API key</label>
+  <input id="apiKey" type="password" autocomplete="off" placeholder="kiri-...">
+  <div>
+    <button id="checkKey">Проверить ключ</button>
+    <label for="fileFormat">Формат модели </label>
+    <select id="fileFormat">
+      <option value="glb">GLB</option>
+      <option value="obj">OBJ</option>
+      <option value="ply">PLY</option>
+    </select>
+  </div>
+
+  <video id="video" autoplay playsinline muted></video>
+  <div>
+    <button id="startCamera">▶ Камера</button>
+    <button id="capture">📷 Фото</button>
+    <button id="startScan">▶ Авто-съёмка</button>
+    <button id="stopScan">⏹ Стоп</button>
+    <button id="upload">☁ Загрузить и получить модель</button>
+    <button id="reset">Сброс</button>
+  </div>
+  <div id="status">Запустите камеру и введите API key.</div>
+  <a id="download" hidden>Скачать 3D-модель (ZIP)</a>
+
+  <script>
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.KiriAPI = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  const API_BASE = "https://api.kiriengine.app/api/v1/open";
+
+  async function request(apiKey, path, options, fetchImpl) {
+    if (!apiKey) throw new Error("API key is required");
+    const fetcher = fetchImpl || fetch;
+    const headers = { Authorization: `Bearer ${apiKey}` };
+    const init = { method: options.method || "GET", headers };
+    if (options.body) {
+      init.body = options.body;
+    }
+    const response = await fetcher(API_BASE + path, init);
+    let payload;
+    try {
+      payload = await response.json();
+    } catch (error) {
+      throw new Error(`HTTP ${response.status}: invalid JSON response`);
+    }
+    if (!response.ok || payload.code !== 0 || payload.ok === false) {
+      const message = payload.msg || payload.message || `HTTP ${response.status}`;
+      throw new Error(message + (payload.code != null ? ` (code ${payload.code})` : ""));
+    }
+    return payload.data;
+  }
+
+  async function getBalance(apiKey, fetchImpl) {
+    return request(apiKey, "/balance", { method: "GET" }, fetchImpl);
+  }
+
+  async function uploadPhotos(apiKey, photos, options, fetchImpl) {
+    if (!Array.isArray(photos) || photos.length < 20) {
+      throw new Error("At least 20 photos are required");
+    }
+    if (photos.length > 300) {
+      throw new Error("No more than 300 photos are allowed");
+    }
+    const settings = options || {};
+    const form = new FormData();
+    photos.forEach((photo, index) => {
+      form.append("imagesFiles", photo, `room_${String(index + 1).padStart(3, "0")}.jpg`);
+    });
+    form.append("modelQuality", String(settings.modelQuality == null ? 1 : settings.modelQuality));
+    form.append("textureQuality", String(settings.textureQuality == null ? 1 : settings.textureQuality));
+    form.append("fileFormat", settings.fileFormat || "glb");
+    form.append("isMask", String(settings.isMask == null ? 0 : settings.isMask));
+    form.append("textureSmoothing", String(settings.textureSmoothing == null ? 0 : settings.textureSmoothing));
+    return request(apiKey, "/photo/image", { method: "POST", body: form }, fetchImpl);
+  }
+
+  async function getStatus(apiKey, serialize, fetchImpl) {
+    return request(apiKey, `/model/getStatus?serialize=${encodeURIComponent(serialize)}`, { method: "GET" }, fetchImpl);
+  }
+
+  async function getModelZip(apiKey, serialize, fetchImpl) {
+    return request(apiKey, `/model/getModelZip?serialize=${encodeURIComponent(serialize)}`, { method: "GET" }, fetchImpl);
+  }
+
+  async function waitForModel(apiKey, serialize, options) {
+    const settings = options || {};
+    const intervalMs = settings.intervalMs == null ? 10000 : settings.intervalMs;
+    const maxAttempts = settings.maxAttempts == null ? 360 : settings.maxAttempts;
+    const fetcher = settings.fetchImpl || fetch;
+    const onStatus = settings.onStatus || function () {};
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const state = await getStatus(apiKey, serialize, fetcher);
+      onStatus(state);
+      if (state.status === 1) throw new Error("Model generation failed");
+      if (state.status === 2 || state.status === 4) {
+        const model = await getModelZip(apiKey, serialize, fetcher);
+        if (!model.modelUrl) throw new Error("Model URL is missing");
+        return model;
+      }
+      if (attempt < maxAttempts - 1) {
+        await new Promise(resolve => setTimeout(resolve, intervalMs));
+      }
+    }
+    throw new Error("Timeout while waiting for the model");
+  }
+
+  return { API_BASE, getBalance, uploadPhotos, getStatus, getModelZip, waitForModel };
+});
+
+  </script>
+  <script>
+    "use strict";
+    const $ = id => document.getElementById(id);
+    const video = $("video");
+    const captureCanvas = document.createElement("canvas");
+    captureCanvas.width = 960;
+    captureCanvas.height = 540;
+    const captureContext = captureCanvas.getContext("2d", { willReadFrequently: true });
+    let stream = null;
+    let photos = [];
+    let scanning = false;
+    let capturing = false;
+    let captureTimer = null;
+    let uploading = false;
+
+    function setStatus(text, isError) {
+      $("status").textContent = text;
+      $("status").className = isError ? "error" : "";
+    }
+
+    function apiKey() {
+      const key = $("apiKey").value.trim();
+      if (!key) setStatus("Введите KIRI API key.", true);
+      return key;
+    }
+
+    async function startCamera() {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        });
+        video.srcObject = stream;
+        setStatus("Камера запущена. Медленно обходите комнату и делайте перекрывающиеся фото.");
+      } catch (error) {
+        setStatus("Камера недоступна: " + error.message + ". Нужен HTTPS или localhost.", true);
+      }
+    }
+
+    async function capturePhoto() {
+      if (!stream || !video.videoWidth || capturing) return;
+      capturing = true;
+      try {
+        captureContext.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
+        const blob = await new Promise(resolve => captureCanvas.toBlob(resolve, "image/jpeg", 0.85));
+        if (blob) {
+          photos.push(blob);
+          setStatus("Фотографий: " + photos.length + " (нужно 20–300).");
+        }
+      } finally {
+        capturing = false;
+      }
+    }
+
+    function startAutoScan() {
+      if (!stream) {
+        setStatus("Сначала запустите камеру.", true);
+        return;
+      }
+      if (scanning) return;
+      scanning = true;
+      capturePhoto();
+      captureTimer = setInterval(capturePhoto, 2000);
+      setStatus("Авто-съёмка: фото каждые 2 секунды. Медленно обходите комнату.");
+    }
+
+    function stopAutoScan() {
+      scanning = false;
+      if (captureTimer) clearInterval(captureTimer);
+      captureTimer = null;
+      setStatus("Фотографий: " + photos.length + ". Нажмите «Загрузить и получить модель».");
+    }
+
+    async function checkKey() {
+      const key = apiKey();
+      if (!key) return;
+      try {
+        setStatus("Проверяю ключ…");
+        const data = await KiriAPI.getBalance(key);
+        setStatus("API key исправен. Баланс: " + data.balance + " кредитов.");
+      } catch (error) {
+        setStatus("Ошибка ключа: " + error.message, true);
+      }
+    }
+
+    function statusLabel(status) {
+      return ({
+        "-1": "Загрузка",
+        "0": "Обработка",
+        "1": "Ошибка",
+        "2": "Успешно",
+        "3": "В очереди",
+        "4": "Экспортировано"
+      })[status] || ("Статус " + status);
+    }
+
+    async function uploadAndDownload() {
+      const key = apiKey();
+      if (!key || uploading) return;
+      stopAutoScan();
+      if (photos.length < 20) {
+        setStatus("Нужно минимум 20 фото, сейчас: " + photos.length + ".", true);
+        return;
+      }
+      uploading = true;
+      $("upload").disabled = true;
+      $("download").hidden = true;
+      try {
+        setStatus("Загружаю " + photos.length + " фото…");
+        const task = await KiriAPI.uploadPhotos(key, photos, { fileFormat: $("fileFormat").value });
+        setStatus("Загрузка завершена. Ожидаю 3D-модель…");
+        const model = await KiriAPI.waitForModel(key, task.serialize, {
+          intervalMs: 10000,
+          onStatus: state => setStatus("Статус: " + statusLabel(state.status) + ". Ожидайте…")
+        });
+        const link = $("download");
+        link.href = model.modelUrl;
+        link.download = "room-model.zip";
+        link.hidden = false;
+        setStatus("3D-модель готова. Ссылка на ZIP действует 60 минут. Нажмите «Скачать 3D-модель».");
+      } catch (error) {
+        setStatus("Ошибка: " + error.message, true);
+      } finally {
+        uploading = false;
+        $("upload").disabled = false;
+      }
+    }
+
+    function reset() {
+      stopAutoScan();
+      photos = [];
+      if (stream) stream.getTracks().forEach(track => track.stop());
+      stream = null;
+      video.srcObject = null;
+      $("download").hidden = true;
+      setStatus("Сброшено. Запустите камеру заново.");
+    }
+
+    $("startCamera").addEventListener("click", startCamera);
+    $("capture").addEventListener("click", capturePhoto);
+    $("startScan").addEventListener("click", startAutoScan);
+    $("stopScan").addEventListener("click", stopAutoScan);
+    $("checkKey").addEventListener("click", checkKey);
+    $("upload").addEventListener("click", uploadAndDownload);
+    $("reset").addEventListener("click", reset);
+  </script>
+</body>
+</html>
